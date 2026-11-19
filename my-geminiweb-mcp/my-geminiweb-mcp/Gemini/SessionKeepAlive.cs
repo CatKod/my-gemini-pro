@@ -22,8 +22,10 @@ namespace MyGeminiWebMcp.Gemini;
 /// <list type="bullet">
 /// <item>
 /// <c>GET /app</c> — the response carries a fresh <c>__Secure-1PSIDTS</c> when Google
-/// decides to issue one, plus the <c>__Secure-3PSID</c> family. This is where the new
-/// short-lived cookie actually comes from; it is persisted to the pool file.
+/// decides to issue one. This is where the new short-lived cookie actually comes from; it
+/// is persisted to the pool file. The request carries only the two authentication cookies:
+/// the full jar is answered with a redirect to <c>accounts.google.com/CookieMismatch</c>,
+/// because its sibling cookies belong to an older rotation epoch.
 /// </item>
 /// <item>
 /// <c>POST accounts.google.com/RotateCookies</c> — pushes the server-side session expiry
@@ -123,9 +125,14 @@ internal sealed class SessionKeepAlive(
                     account.ExtraCookies);
 
                 // The bootstrap request is what returns a fresh __Secure-1PSIDTS.
-                // The full jar is sent so the response carries the whole __Secure-3PSID
-                // family back, which is what keeps the session worth persisting.
-                await client.InitializeAsync(fullJar: true, ct);
+                //
+                // Only the two authentication cookies are sent. Sending the whole jar makes
+                // Google answer with a redirect to accounts.google.com/CookieMismatch,
+                // because the sibling cookies belong to an older rotation epoch. The
+                // mismatch is a request-level rejection, so the session survives it — but
+                // the request that carried the jar gets no session token, and the account
+                // would be written off as broken.
+                await client.InitializeAsync(fullJar: false, ct);
 
                 // Then push the server-side expiry back.
                 await client.RotateCookiesAsync(account.Name, ct);
@@ -146,6 +153,20 @@ internal sealed class SessionKeepAlive(
 
                 entry["ok"] = true;
                 entry["psidtsRefreshed"] = changed;
+            }
+            catch (GeminiRedirectException ex)
+            {
+                // A redirect is not a dead session. The account is skipped briefly so the
+                // pool does not route to it again straight away, and the next pass tries
+                // again with a clean cookie set.
+                pool.MarkRedirected(account);
+                entry["ok"] = false;
+                entry["error"] = ex.Message;
+                entry["needsRefresh"] = true;
+                entry["retryable"] = true;
+                logger?.LogWarning(
+                    "Account {Account} was redirected by Google ({Target}); it needs a cookie refresh.",
+                    account.Name, ex.Target);
             }
             catch (GeminiAuthException ex)
             {

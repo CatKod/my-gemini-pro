@@ -302,6 +302,36 @@ Không có `--apply` thì lệnh chỉ báo cáo khác biệt, không ghi gì. S
 - `references/architecture.md` — bản đồ code C#, RPC, và luồng xử lý chat
 - Repo: `D:\GitHub\my-gemini-pro\my-geminiweb-mcp\`
 - Tài liệu bàn giao đầy đủ: `my-geminiweb-orchestrator/docs/HANDOFF.md`
+- **Hồ sơ deep research 2026-11-19**: `my-geminiweb-mcp/docs/research/README.md`
+  (vì sao 4 account chết đồng loạt, vì sao `gemini_chat` báo lỗi mù, kế hoạch P0→P2)
+
+---
+
+## Ba điều đã chứng minh được — đừng lặp lại sai lầm
+
+Nếu gặp session chết hoặc 302, đọc `my-geminiweb-mcp/docs/research/SYNTHESIS.md` trước.
+Ba kết luận đã đo thật và **đã được sửa trong code**:
+
+1. **Chỉ gửi 2 cookie xác thực** (`__Secure-1PSID` + `__Secure-1PSIDTS`). Gửi full jar
+   → Google trả `302 → accounts.google.com/CookieMismatch`. Đây là *gating*, **không**
+   phải *revocation*: request 2-cookie ngay sau vẫn 200.
+2. **Redirect không phải session chết.** Nó chỉ là yêu cầu cookie refresh. Đừng quy
+   account là "chết" và đừng khoá 60 phút.
+3. **Cookie host-only không được gửi sang host khác.** `__Host-GAPS`, `__Host-GAPSTS`,
+   `__Host-1PLSID`, `__Host-3PLSID`, `ACCOUNT_CHOOSER`, `LSID` thuộc
+   `accounts.google.com` — gửi chúng tới `gemini.google.com` là scope leak.
+
+Lỗi tool giờ trả `isError: true` + payload có cấu trúc (`code`, `cause`, `remedy`,
+`retryable`, `needsReharvest`) thay vì `"An error occurred invoking '...'."`. Đọc
+`code` để biết cần làm gì:
+
+| `code` | Nghĩa là | Làm gì |
+|---|---|---|
+| `SESSION_REDIRECTED` | Google từ chối request này | `gemini_refresh`, rồi gọi lại |
+| `SESSION_EXPIRED` | Cookie thật sự hết hạn | Harvest lại qua extension |
+| `MODEL_NOT_SELECTABLE` | Sai tên model | `gemini_models` để xem tên hợp lệ |
+| `NO_HEALTHY_ACCOUNT` | Pool không còn account dùng được | Harvest lại |
+| `API_ERROR` / `NETWORK_ERROR` | Lỗi tạm thời | Gọi lại |
 
 ---
 

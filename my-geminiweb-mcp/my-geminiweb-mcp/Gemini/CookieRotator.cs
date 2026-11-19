@@ -67,7 +67,11 @@ internal sealed class CookieRotator(HttpClient http, CookieJar jar)
                 new MediaTypeHeaderValue("application/json"));
             request.Headers.TryAddWithoutValidation("Origin", "https://accounts.google.com");
             request.Headers.TryAddWithoutValidation("Content-Type", "application/json");
-            request.Headers.TryAddWithoutValidation("Cookie", jar.ToHeader());
+
+            // The rotator talks to accounts.google.com, so only the cookies that belong to
+            // that host may travel with the request.
+            request.Headers.TryAddWithoutValidation(
+                "Cookie", jar.ToHeader(forHost: "accounts.google.com"));
 
             using var response = await http.SendAsync(request, ct);
 

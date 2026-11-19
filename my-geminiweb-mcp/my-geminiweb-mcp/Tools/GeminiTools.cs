@@ -1,6 +1,7 @@
 ﻿using System.ComponentModel;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using MyGeminiWebMcp.Accounts;
 using MyGeminiWebMcp.Bridge;
@@ -35,7 +36,7 @@ internal sealed class GeminiTools(AccountPool pool, AppPaths paths, CookieBridge
     /// <param name="extendedThinking">When true, requests extended thinking.</param>
     [McpServerTool(Name = "gemini_chat")]
     [Description("Sends a message to Gemini and returns the assistant's reply. Pass back the conversation handle from a previous call to continue the same chat.")]
-    public async Task<string> Chat(
+    public async Task<CallToolResult> Chat(
         [Description("The message to send to Gemini")] string prompt,
         [Description("Optional account pool key to pin this request to one account")] string? account = null,
         [Description("Conversation handle from a previous call, to continue the same chat")] string? conversation = null,
@@ -44,7 +45,21 @@ internal sealed class GeminiTools(AccountPool pool, AppPaths paths, CookieBridge
         [Description("Request extended thinking")] bool extendedThinking = false)
     {
         if (string.IsNullOrWhiteSpace(prompt))
-            throw new ArgumentException("prompt must not be empty.", nameof(prompt));
+        {
+            return new ToolError(
+                ToolError.ModelNotSelectable,
+                "The prompt is empty.",
+                Cause: "prompt",
+                Remedy: "Send a non-empty message.",
+                NeedsReharvest: false,
+                Retryable: true)
+                .ToResult();
+        }
+
+        // The pool file is written by other processes (the extension bridge, the
+        // orchestrator's sync command). Picking the change up here means a fresh harvest
+        // takes effect without restarting the server.
+        pool.ReloadIfChanged();
 
         // A conversation handle always names the account it belongs to: a conversation id
         // created on one account is meaningless on another, so continuing a chat pins the
@@ -56,23 +71,48 @@ internal sealed class GeminiTools(AccountPool pool, AppPaths paths, CookieBridge
         AccountConfig? accountConfig;
         if (handle is not null && !string.IsNullOrEmpty(handle.Account))
         {
-            accountConfig = pool.Get(handle.Account)
-                ?? throw new InvalidOperationException(
-                    $"Conversation belongs to account '{handle.Account}', which is no longer in the pool.");
+            accountConfig = pool.Get(handle.Account);
+            if (accountConfig is null)
+            {
+                return new ToolError(
+                    ToolError.NoHealthyAccount,
+                    $"Conversation belongs to account '{handle.Account}', which is no longer in the pool.",
+                    Cause: "The account was removed from the pool.",
+                    Remedy: "Start a new conversation instead of continuing this one.",
+                    NeedsReharvest: false,
+                    Retryable: false)
+                    .ToResult();
+            }
         }
         else if (!string.IsNullOrWhiteSpace(account))
         {
-            accountConfig = pool.Get(account)
-                ?? throw new InvalidOperationException(
-                    $"Account '{account}' is not in the pool. Available: " +
-                    string.Join(", ", pool.Status().Select(s => s.Name)) + ".");
+            accountConfig = pool.Get(account);
+            if (accountConfig is null)
+            {
+                return new ToolError(
+                    ToolError.NoHealthyAccount,
+                    $"Account '{account}' is not in the pool.",
+                    Cause: "Available: " + string.Join(", ", pool.Status().Select(s => s.Name)),
+                    Remedy: "Use one of the accounts listed above.",
+                    NeedsReharvest: false,
+                    Retryable: false)
+                    .ToResult();
+            }
         }
         else
         {
-            accountConfig = pool.Next()
-                ?? throw new InvalidOperationException(
-                    "No usable Gemini account. Configure one with the 'gemini_accounts' tool or the " +
-                    "pool file at " + paths.PoolFile + ".");
+            accountConfig = pool.Next();
+            if (accountConfig is null)
+            {
+                return new ToolError(
+                    ToolError.NoHealthyAccount,
+                    "No usable Gemini account.",
+                    Remedy: "Configure one with the 'gemini_accounts' tool or the pool file at " +
+                            paths.PoolFile + ".",
+                    NeedsReharvest: true,
+                    Retryable: false)
+                    .ToResult();
+            }
         }
 
         using var client = new GeminiWebClient(
@@ -101,17 +141,27 @@ internal sealed class GeminiTools(AccountPool pool, AppPaths paths, CookieBridge
             catch (ArgumentException ex)
             {
                 // An unknown model name is a caller mistake, not a Gemini failure. It is
-                // reported as data — with the models this account does offer — because the
-                // MCP SDK replaces a thrown exception's message with a generic sentence.
-                return new JsonObject
+                // reported with the models this account does offer, because the MCP SDK
+                // replaces a thrown exception's message with a generic sentence.
+                var modelPayload = new JsonObject
                 {
+                    ["code"] = ToolError.ModelNotSelectable,
+                    ["message"] = ex.Message,
                     ["account"] = accountConfig.Name,
-                    ["error"] = ex.Message,
+                    ["cause"] = "The requested model is not offered to this account.",
+                    ["remedy"] = "Call gemini_models to see the names this account accepts, " +
+                                "then repeat the call with one of them.",
+                    ["needsReharvest"] = false,
+                    // Retrying with a different model works, so the call is worth repeating.
+                    ["retryable"] = true,
+                    ["retryAfterSeconds"] = null,
                     ["availableModels"] = new JsonArray(
                         client.Models.Models
                             .Select(m => (JsonNode?)JsonValue.Create(m.DisplayName))
                             .ToArray()),
-                }.ToJsonString();
+                };
+
+                return ToolResult.From(modelPayload, isError: true);
             }
 
             pool.MarkHealthy(accountConfig);
@@ -162,22 +212,62 @@ internal sealed class GeminiTools(AccountPool pool, AppPaths paths, CookieBridge
 
             if (filesJson is not null)
                 payload["files"] = filesJson;
-            return payload.ToJsonString();
+
+            return ToolResult.From(payload);
+        }
+        catch (GeminiRedirectException ex)
+        {
+            // A redirect means Google refused this request, not that the account is dead.
+            // The account is skipped briefly and the next attempt succeeds.
+            pool.MarkRedirected(accountConfig);
+            return new ToolError(
+                ToolError.SessionRedirected,
+                $"Google redirected the request for account '{accountConfig.Name}'.",
+                Cause: ex.Message,
+                Remedy: "Call gemini_refresh to rotate the session cookie, then repeat the call. " +
+                        "No manual login is needed.",
+                Account: accountConfig.Name,
+                Retryable: true,
+                RetryAfterSeconds: (int)AccountPool.RedirectCooldown.TotalSeconds)
+                .ToResult();
         }
         catch (GeminiAuthException ex)
         {
             // The cookies are dead. Only a fresh browser harvest can revive this account.
             pool.MarkAuthFailed(accountConfig);
-            throw new InvalidOperationException(
-                $"The session for account '{accountConfig.Name}' is no longer valid ({ex.Message}). " +
-                "Open gemini.google.com in a signed-in browser and run the 'geminiweb-mcp' browser " +
-                "extension to send fresh cookies, then retry.");
+            return new ToolError(
+                ToolError.SessionExpired,
+                $"The session for account '{accountConfig.Name}' is no longer valid.",
+                Cause: ex.Message,
+                Remedy: "Open gemini.google.com in a signed-in browser and run the 'geminiweb-mcp' " +
+                        "browser extension to send fresh cookies, then retry.",
+                Account: accountConfig.Name,
+                NeedsReharvest: true)
+                .ToResult();
         }
         catch (GeminiApiException ex)
         {
             pool.MarkFailed(accountConfig);
-            throw new InvalidOperationException(
-                $"Gemini request failed on account '{accountConfig.Name}': {ex.Message}");
+            return new ToolError(
+                ToolError.ApiError,
+                $"The Gemini request failed on account '{accountConfig.Name}'.",
+                Cause: ex.Message,
+                Remedy: "Retry the call. If it keeps failing, call gemini_check to see the account status.",
+                Account: accountConfig.Name,
+                Retryable: true)
+                .ToResult();
+        }
+        catch (HttpRequestException ex)
+        {
+            pool.MarkFailed(accountConfig);
+            return new ToolError(
+                ToolError.NetworkError,
+                $"The request to Gemini failed on account '{accountConfig.Name}'.",
+                Cause: ex.Message,
+                Remedy: "Check the network connection and retry.",
+                Account: accountConfig.Name,
+                Retryable: true)
+                .ToResult();
         }
     }
 
@@ -187,8 +277,10 @@ internal sealed class GeminiTools(AccountPool pool, AppPaths paths, CookieBridge
     /// <returns>Per-account results, including whether the cookie actually changed.</returns>
     [McpServerTool(Name = "gemini_refresh")]
     [Description("Refreshes the expiring session cookie (__Secure-1PSIDTS) for the configured accounts so the sessions stay alive.")]
-    public async Task<string> Refresh()
+    public async Task<CallToolResult> Refresh()
     {
+        pool.ReloadIfChanged();
+
         var results = new JsonArray();
 
         foreach (var status in pool.Status())
@@ -206,7 +298,11 @@ internal sealed class GeminiTools(AccountPool pool, AppPaths paths, CookieBridge
                     extraCookies: account.ExtraCookies);
 
                 // The bootstrap request is where a fresh __Secure-1PSIDTS comes from.
-                await client.InitializeAsync(fullJar: true);
+                //
+                // Only the two authentication cookies are sent. Sending the whole jar makes
+                // Google answer with a redirect to accounts.google.com/CookieMismatch, which
+                // would look exactly like a dead session.
+                await client.InitializeAsync(fullJar: false);
 
                 // Then push the server-side session expiry back.
                 string? refreshed = await client.RotateCookiesAsync(account.Name);
@@ -217,6 +313,8 @@ internal sealed class GeminiTools(AccountPool pool, AppPaths paths, CookieBridge
                 if (changed)
                     PersistCookies(client, account);
 
+                pool.MarkHealthy(account);
+
                 results.Add((JsonNode?)new JsonObject
                 {
                     ["account"] = account.Name,
@@ -225,6 +323,18 @@ internal sealed class GeminiTools(AccountPool pool, AppPaths paths, CookieBridge
                     ["reason"] = changed
                         ? "a new __Secure-1PSIDTS was issued and saved"
                         : "the cookie was already current",
+                });
+            }
+            catch (GeminiRedirectException ex)
+            {
+                pool.MarkRedirected(account);
+                results.Add((JsonNode?)new JsonObject
+                {
+                    ["account"] = account.Name,
+                    ["refreshed"] = false,
+                    ["error"] = ex.Message,
+                    ["needsRefresh"] = true,
+                    ["retryable"] = true,
                 });
             }
             catch (GeminiAuthException ex)
@@ -250,7 +360,8 @@ internal sealed class GeminiTools(AccountPool pool, AppPaths paths, CookieBridge
             }
         }
 
-        return new JsonObject { ["results"] = results }.ToJsonString();
+        var payload = new JsonObject { ["results"] = results };
+        return ToolResult.From(payload);
     }
 
     /// <summary>
@@ -286,6 +397,8 @@ internal sealed class GeminiTools(AccountPool pool, AppPaths paths, CookieBridge
     [Description("Lists the configured Gemini accounts and their current health status.")]
     public string Accounts()
     {
+        pool.ReloadIfChanged();
+
         var statuses = pool.Status();
         var accounts = new JsonArray();
         foreach (var s in statuses)
@@ -297,6 +410,7 @@ internal sealed class GeminiTools(AccountPool pool, AppPaths paths, CookieBridge
                 ["healthy"] = s.Healthy,
                 ["lastFailure"] = s.LastFailure?.ToString("O"),
                 ["needsReharvest"] = s.NeedsReharvest,
+                ["needsRefresh"] = s.NeedsRefresh,
                 ["lastRefreshed"] = s.LastRefreshed?.ToString("O"),
             });
         }
@@ -319,22 +433,36 @@ internal sealed class GeminiTools(AccountPool pool, AppPaths paths, CookieBridge
     /// </remarks>
     [McpServerTool(Name = "gemini_models")]
     [Description("Lists the Gemini models the configured account is offered, with the names you can pass to gemini_chat.")]
-    public async Task<string> Models(string? account = null)
+    public async Task<CallToolResult> Models(string? account = null)
     {
+        pool.ReloadIfChanged();
+
         AccountConfig? accountConfig;
         if (!string.IsNullOrWhiteSpace(account))
         {
-            accountConfig = pool.Get(account)
-                ?? throw new InvalidOperationException(
-                    $"Account '{account}' is not in the pool. Available: " +
-                    string.Join(", ", pool.Status().Select(s => s.Name)) + ".");
+            accountConfig = pool.Get(account);
+            if (accountConfig is null)
+            {
+                return new ToolError(
+                    ToolError.NoHealthyAccount,
+                    $"Account '{account}' is not in the pool.",
+                    Cause: "Available: " + string.Join(", ", pool.Status().Select(s => s.Name)),
+                    Remedy: "Use one of the accounts listed above.")
+                    .ToResult();
+            }
         }
         else
         {
-            accountConfig = pool.Next()
-                ?? throw new InvalidOperationException(
-                    "No usable Gemini account. Configure one with the 'gemini_accounts' tool or the " +
-                    "pool file at " + paths.PoolFile + ".");
+            accountConfig = pool.Next();
+            if (accountConfig is null)
+            {
+                return new ToolError(
+                    ToolError.NoHealthyAccount,
+                    "No usable Gemini account.",
+                    Remedy: "Configure one with the 'gemini_accounts' tool or the pool file at " +
+                            paths.PoolFile + ".")
+                    .ToResult();
+            }
         }
 
         using var client = new GeminiWebClient(
@@ -374,25 +502,52 @@ internal sealed class GeminiTools(AccountPool pool, AppPaths paths, CookieBridge
                 .Select(m => (JsonNode?)JsonValue.Create(m.Description))
                 .ToArray();
 
-            return new JsonObject
+            var payload = new JsonObject
             {
                 ["account"] = accountConfig.Name,
                 ["count"] = models.Count,
                 ["models"] = models,
                 ["unselectable"] = new JsonArray(unselectable),
-            }.ToJsonString();
+            };
+
+            return ToolResult.From(payload);
+        }
+        catch (GeminiRedirectException ex)
+        {
+            pool.MarkRedirected(accountConfig);
+            return new ToolError(
+                ToolError.SessionRedirected,
+                $"Google redirected the request for account '{accountConfig.Name}'.",
+                Cause: ex.Message,
+                Remedy: "Call gemini_refresh to rotate the session cookie, then repeat the call.",
+                Account: accountConfig.Name,
+                Retryable: true,
+                RetryAfterSeconds: (int)AccountPool.RedirectCooldown.TotalSeconds)
+                .ToResult();
         }
         catch (GeminiAuthException ex)
         {
             pool.MarkAuthFailed(accountConfig);
-            throw new InvalidOperationException(
-                $"The session for account '{accountConfig.Name}' is no longer valid ({ex.Message}).");
+            return new ToolError(
+                ToolError.SessionExpired,
+                $"The session for account '{accountConfig.Name}' is no longer valid.",
+                Cause: ex.Message,
+                Remedy: "Send fresh cookies with the browser extension, then retry.",
+                Account: accountConfig.Name,
+                NeedsReharvest: true)
+                .ToResult();
         }
         catch (GeminiApiException ex)
         {
             pool.MarkFailed(accountConfig);
-            throw new InvalidOperationException(
-                $"Could not list the models of account '{accountConfig.Name}': {ex.Message}");
+            return new ToolError(
+                ToolError.ApiError,
+                $"Could not list the models of account '{accountConfig.Name}'.",
+                Cause: ex.Message,
+                Remedy: "Retry the call.",
+                Account: accountConfig.Name,
+                Retryable: true)
+                .ToResult();
         }
     }
 
@@ -401,8 +556,10 @@ internal sealed class GeminiTools(AccountPool pool, AppPaths paths, CookieBridge
     /// </summary>
     [McpServerTool(Name = "gemini_check")]
     [Description("Checks that the Gemini accounts are reachable and reports the account status returned by Google.")]
-    public async Task<string> Check()
+    public async Task<CallToolResult> Check()
     {
+        pool.ReloadIfChanged();
+
         var results = new JsonArray();
         foreach (var status in pool.Status())
         {
@@ -434,6 +591,18 @@ internal sealed class GeminiTools(AccountPool pool, AppPaths paths, CookieBridge
                     ["buildLabel"] = session.BuildLabel,
                 });
             }
+            catch (GeminiRedirectException ex)
+            {
+                pool.MarkRedirected(account);
+                results.Add((JsonNode?)new JsonObject
+                {
+                    ["account"] = status.Name,
+                    ["ok"] = false,
+                    ["error"] = ex.Message,
+                    ["needsRefresh"] = true,
+                    ["retryable"] = true,
+                });
+            }
             catch (GeminiAuthException ex)
             {
                 pool.MarkAuthFailed(account);
@@ -457,7 +626,8 @@ internal sealed class GeminiTools(AccountPool pool, AppPaths paths, CookieBridge
             }
         }
 
-        return new JsonObject { ["results"] = results }.ToJsonString();
+        var payload = new JsonObject { ["results"] = results };
+        return ToolResult.From(payload);
     }
 
     /// <summary>

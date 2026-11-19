@@ -156,9 +156,23 @@ internal sealed class GeminiWebClient : IDisposable
     /// <summary>Reads the bootstrap page and extracts the session tokens.</summary>
     /// <param name="fullJar">
     /// When true, the whole cookie set is sent instead of only the two authentication
-    /// cookies. The extra cookies make the request look like the browser's, which is what
-    /// earns back the <c>__Secure-3PSID</c> family in the response.
+    /// cookies.
     /// </param>
+    /// <remarks>
+    /// <para>
+    /// <b>Only the two authentication cookies should ever be sent.</b> Sending the whole jar
+    /// makes Google answer HTTP 302 with a redirect to
+    /// <c>accounts.google.com/CookieMismatch</c>: the sibling cookies belong to an older
+    /// rotation epoch than the current <c>__Secure-1PSIDTS</c>, and Google's auth gateway
+    /// rejects the combination. The mismatch is a request-level rejection, not a revocation —
+    /// the very next request that carries only the two cookies succeeds again.
+    /// </para>
+    /// <para>
+    /// The parameter therefore defaults to <c>false</c> and the full jar is only used by the
+    /// cookie rotator, which talks to <c>accounts.google.com</c> and needs the sibling cookies
+    /// to answer.
+    /// </para>
+    /// </remarks>
     /// <param name="ct">Cancellation token.</param>
     public async Task<GeminiSession> InitializeAsync(bool fullJar = false, CancellationToken ct = default)
     {
@@ -166,6 +180,31 @@ internal sealed class GeminiWebClient : IDisposable
         ApplyCommonHeaders(request, fullJar);
 
         using var response = await _http.SendAsync(request, ct);
+
+        // A redirect away from gemini.google.com is the signature of a session that Google
+        // no longer accepts as-is. It is reported as its own failure so the caller can
+        // refresh the session instead of writing the account off as dead.
+        //
+        // Two shapes have to be caught: the raw 3xx (when the handler does not follow
+        // redirects) and the followed redirect, whose final URL is visible on the request
+        // message while the status reads 200.
+        string? finalHost = response.RequestMessage?.RequestUri?.Host;
+        if ((int)response.StatusCode is >= 300 and < 400)
+        {
+            string target = response.Headers.Location?.ToString() ?? "(no Location header)";
+            throw new GeminiRedirectException(
+                $"Gemini answered HTTP {(int)response.StatusCode} and redirected to {target}.",
+                target);
+        }
+
+        if (finalHost is not null &&
+            !finalHost.Equals("gemini.google.com", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new GeminiRedirectException(
+                $"Gemini redirected the request to {finalHost} — the session was rejected.",
+                finalHost);
+        }
+
         response.EnsureSuccessStatusCode();
         string body = await response.Content.ReadAsStringAsync(ct);
 
@@ -972,7 +1011,14 @@ internal sealed class GeminiWebClient : IDisposable
             "(KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36");
         request.Headers.TryAddWithoutValidation("Origin", "https://gemini.google.com");
         request.Headers.TryAddWithoutValidation("Referer", "https://gemini.google.com/");
-        request.Headers.TryAddWithoutValidation("Cookie", _jar.ToHeader(onlyAuth: !fullJar));
+
+        // Only cookies that belong to the target host travel with the request. A cookie
+        // scoped to accounts.google.com (the __Host-GAPS family, ACCOUNT_CHOOSER, LSID) is
+        // a scope leak when it reaches gemini.google.com, and Google answers that with a
+        // redirect to accounts.google.com/CookieMismatch.
+        string host = request.RequestUri?.Host ?? "gemini.google.com";
+        request.Headers.TryAddWithoutValidation(
+            "Cookie", _jar.ToHeader(onlyAuth: !fullJar, forHost: host));
     }
 
     private static string Extract(string body, string key)
@@ -1021,6 +1067,43 @@ internal sealed record GeminiReply(
 
 /// <summary>Raised when the session cookies are rejected by Google.</summary>
 internal sealed class GeminiAuthException(string message) : Exception(message);
+
+/// <summary>
+/// Raised when Google answers with a redirect instead of the app page.
+/// </summary>
+/// <remarks>
+/// <para>
+/// This is what a session that Google will not accept as-is looks like. The usual target is
+/// <c>accounts.google.com/CookieMismatch</c> (the request carried a cookie set whose
+/// sibling cookies belong to an older rotation epoch) or <c>accounts.google.com/ServiceLogin</c>
+/// (the session expired).
+/// </para>
+/// <para>
+/// A redirect is <b>not</b> a dead session: the next request that carries a clean cookie
+/// pair succeeds again. It therefore gets its own type, so the pool can schedule a refresh
+/// instead of a sixty-minute quarantine.
+/// </para>
+/// </remarks>
+/// <param name="message">The message describing the redirect.</param>
+/// <param name="target">The redirect target, when known.</param>
+internal sealed class GeminiRedirectException(string message, string? target = null)
+    : Exception(message)
+{
+    /// <summary>Where Google sent the request, when known.</summary>
+    public string? Target { get; } = target;
+
+    /// <summary>
+    /// Whether the redirect points at the cookie-mismatch page rather than the sign-in page.
+    /// </summary>
+    /// <remarks>
+    /// A mismatch means the request carried an inconsistent cookie set; a sign-in redirect
+    /// means the session itself expired. The first is fixed by sending fewer cookies, the
+    /// second by harvesting again.
+    /// </remarks>
+    public bool IsCookieMismatch =>
+        Target is not null &&
+        Target.Contains("CookieMismatch", StringComparison.OrdinalIgnoreCase);
+}
 
 /// <summary>Raised when a Gemini request fails.</summary>
 internal class GeminiApiException(string message) : Exception(message);

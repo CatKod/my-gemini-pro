@@ -22,6 +22,16 @@ namespace MyGeminiWebMcp.Gemini;
 /// </remarks>
 internal sealed class CookieJar
 {
+    /// <summary>
+    /// The host a cookie without an explicit <c>Domain=</c> attribute belongs to.
+    /// </summary>
+    /// <remarks>
+    /// Host-only cookies are only ever sent to the host that set them. The value is set per
+    /// response by <see cref="Absorb"/> so a cookie served by <c>accounts.google.com</c> is not
+    /// later sent to <c>gemini.google.com</c>.
+    /// </remarks>
+    private string hostOnlyHost = "gemini.google.com";
+
     private readonly Dictionary<string, Cookie> _cookies = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The number of cookies currently held.</summary>
@@ -54,14 +64,37 @@ internal sealed class CookieJar
     /// When true, only the two authentication cookies are included. This is what the Gemini
     /// endpoints want; sending the whole jar would only add noise.
     /// </param>
-    public string ToHeader(bool onlyAuth = false)
+    /// <param name="forHost">
+    /// The host the request is going to. A cookie is only included when its domain matches:
+    /// a cookie scoped to <c>accounts.google.com</c> must never travel to
+    /// <c>gemini.google.com</c>. When omitted, every cookie is included.
+    /// </param>
+    public string ToHeader(bool onlyAuth = false, string? forHost = null)
     {
         var selected = onlyAuth
             ? _cookies.Values.Where(c =>
                 c.Name is "__Secure-1PSID" or "__Secure-1PSIDTS").ToList()
-            : _cookies.Values.ToList();
+            : _cookies.Values
+                .Where(c => forHost is null || MatchesHost(c.Domain, forHost))
+                .ToList();
 
         return string.Join("; ", selected.Select(c => $"{c.Name}={c.Value}"));
+    }
+
+    /// <summary>
+    /// Whether a cookie with this domain should be sent to the given host.
+    /// </summary>
+    /// <remarks>
+    /// A leading dot means "this host and every subdomain". No leading dot means the cookie
+    /// is host-only and matches that exact host.
+    /// </remarks>
+    private static bool MatchesHost(string domain, string host)
+    {
+        if (domain.StartsWith('.'))
+            return host.Equals(domain[1..], StringComparison.OrdinalIgnoreCase)
+                || host.EndsWith(domain, StringComparison.OrdinalIgnoreCase);
+
+        return host.Equals(domain, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -76,6 +109,12 @@ internal sealed class CookieJar
     {
         if (!response.Headers.TryGetValues("Set-Cookie", out var values))
             return;
+
+        // Remember which host served the cookies: a cookie without a Domain= attribute is
+        // host-only and must stay with that host.
+        string? servedBy = response.RequestMessage?.RequestUri?.Host;
+        if (!string.IsNullOrEmpty(servedBy))
+            hostOnlyHost = servedBy;
 
         foreach (var value in values)
         {
@@ -93,7 +132,7 @@ internal sealed class CookieJar
     }
 
     /// <summary>Parses one <c>Set-Cookie</c> header value.</summary>
-    private static bool TryParse(string header, out Cookie cookie)
+    private bool TryParse(string header, out Cookie cookie)
     {
         cookie = new Cookie("", "", "", "/");
         var parts = header.Split(';');
@@ -107,7 +146,16 @@ internal sealed class CookieJar
         if (name.Length == 0)
             return false;
 
-        string domain = ".google.com";
+        // A cookie without an explicit Domain= attribute is HOST-ONLY: it belongs to the
+        // host that set it. Defaulting it to ".google.com" would send an accounts.google.com
+        // cookie (the __Host-GAPS family, ACCOUNT_CHOOSER, LSID) to gemini.google.com, which
+        // is a scope leak — and Google answers that combination with a redirect to
+        // accounts.google.com/CookieMismatch.
+        //
+        // The host of the response that set the cookie is therefore passed in. Without it
+        // the cookie is treated as host-only for the Gemini host, which is the safe default:
+        // a host-only cookie is simply dropped rather than sent to the wrong host.
+        string domain = hostOnlyHost;
         string path = "/";
         foreach (var part in parts.Skip(1))
         {
