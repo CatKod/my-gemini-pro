@@ -315,3 +315,35 @@ Từ R5 (đã cite nguồn thật):
 7. **P1.5** — port Deep Research sang C#
 8. **P2.x** — bridge config/port + chống 2 instance
 9. **R4** — chạy lại yêu cầu gốc bằng Antigravity fan-out
+
+### 8.1 Trạng thái sau khi triển khai P0 (commit `78f0b8e`, 2026-11-19)
+
+| # | Hạng mục | Trạng thái |
+|---|---|---|
+| 1 | **P0.1** — bỏ `fullJar: true` (chặn nguồn 302 chính) | ✅ xong |
+| 2 | **P0.2 + P0.3** — nhận diện 302 + cooldown 5 phút + tách `NeedsRefresh`/`NeedsReharvest` | ✅ xong |
+| 3 | **P0.4** — error contract có cấu trúc (chặn "mất thời gian suy ngược") | ✅ xong |
+| 4 | **P0.5 + P0.6** — JIT reload + atomic write + chống lost update (chặn split-brain) | ✅ xong |
+| 5 | **P1.1 + P1.2** — lệnh `renew` + auto-heal (chặn "phải đăng nhập thủ công") | ⬜ chưa làm |
+| 6 | **R5 fix** — lưu DPAPI password cho `mmeo` (chặn account duy nhất còn cần người) | ⬜ chưa làm |
+| 7 | **P1.5** — port Deep Research sang C# | ⬜ chưa làm |
+| 8 | **P2.x** — bridge config/port + chống 2 instance | ⬜ chưa làm |
+| 9 | **R4** — chạy lại yêu cầu gốc bằng Antigravity fan-out | ⬜ chưa làm |
+
+**P0 đã làm gì:**
+
+| Mã | Thay đổi | File |
+|---|---|---|
+| P0.1 | `SessionKeepAlive` + `gemini_refresh` chỉ gửi 2 cookie xác thực | `Gemini/SessionKeepAlive.cs`, `Tools/GeminiTools.cs` |
+| P0.2 | `GeminiRedirectException`; `CookieJar` fix scope leak host-only cookie | `Gemini/GeminiWebClient.cs`, `Gemini/CookieJar.cs` |
+| P0.3 | Cooldown: redirect 30s / auth 5 phút / tạm thời 10 phút | `Accounts/AccountPool.cs` |
+| P0.4 | `isError: true` + payload `{code, cause, remedy, retryable, needsReharvest}` | `Tools/ToolError.cs`, `Tools/GeminiTools.cs` |
+| P0.5 | `ReloadIfChanged()` so sánh SHA-256 nội dung file | `Accounts/AccountPool.cs` |
+| P0.6 | `Save()` merge trước khi ghi; lỗi không ghi file | `Accounts/AccountPool.cs` |
+
+**Kiểm chứng:** 4 test E2E chạy với binary AOT đã publish, đều PASS —
+`e2e_p0_fixes`, `e2e_error_contract`, `e2e_dead_session`, `e2e_bridge`.
+
+`e2e_p0_fixes` chứng minh trực tiếp: một pool chứa jar đầy cookie bị "độc" vẫn cho
+`ok: true`, `gemini_refresh` không flag `needsReharvest`, và pool viết lại trên đĩa
+được nhận ra ngay (trước đây phải restart server).

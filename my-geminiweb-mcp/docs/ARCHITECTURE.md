@@ -308,6 +308,17 @@ Ba lựa chọn đã cân nhắc:
 - [ ] Download file Gemini sinh ra (raw candidate field 59 → `contribution.usercontent.google.com/download`)
 - [ ] Retry + backoff khi lỗi 1013 (temporary error)
 
+### Phase 1b — Sửa P0 sau sự cố 2026-11-19 (đã xong, commit `78f0b8e`)
+- [x] Chỉ gửi **2 cookie xác thực** — full jar gây `302 → CookieMismatch`
+- [x] Tách **redirect** (`GeminiRedirectException`) khỏi **session chết**; cooldown 60 phút → 5 phút
+- [x] Fix **scope leak** host-only cookie (`__Host-GAPS`, `ACCOUNT_CHOOSER`, `LSID` → `accounts.google.com`)
+- [x] **Error contract có cấu trúc**: `isError: true` + `{code, cause, remedy, retryable, needsReharvest}`
+- [x] Pool **tự reload** từ đĩa (so sánh SHA-256 nội dung) — không cần restart server
+- [x] **Chống lost update**: `Save()` merge trước khi ghi; lỗi không ghi file
+- [x] 2 test E2E mới (`e2e_p0_fixes`, `e2e_error_contract`) — 4/4 E2E PASS
+
+Chi tiết: [`docs/research/SYNTHESIS.md`](research/SYNTHESIS.md) §8.1
+
 ### Phase 2 — Đóng gói NuGet
 - [x] `PackageId` = `MyGeminiWebMcp`
 - [x] README + `.mcp/server.json` manifest

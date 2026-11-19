@@ -27,6 +27,11 @@ lỗi từng account.
 rủi ro logout toàn bộ Google. Đọc cookie ngoài tiến trình cũng không được (app-bound
 encryption, prefix `v20`, từ Chrome ≥127).
 
+**Mẹo (đã kiểm chứng 2026-11-19):** profile Chrome riêng của orchestrator
+(`%LOCALAPPDATA%\OrchestratorChrome\<account>`) **tự phục hồi session** — chỉ cần
+navigate tới `https://gemini.google.com/app`, Google tự cấp lại `1PSIDTS` mà không cần
+mật khẩu. Xem `my-geminiweb-orchestrator/tests/probe_renew_all.py` (4/4 `RENEWED`).
+
 ---
 
 ## "Unknown model ..." / `error` + `availableModels` trong response
@@ -78,19 +83,58 @@ khác từ `gemini_models`.
 
 ## Tool trả `"An error occurred invoking 'gemini_xxx'."`
 
-Đây là **thông báo chung** của MCP SDK khi handler ném exception — message thật nằm ở
-**stderr của server**, không phải response.
+**Đã sửa xong ở bản 0.1.1+ (commit `78f0b8e`).** Trước đây đây là thông báo chung của
+MCP SDK khi handler ném exception — message thật nằm ở stderr, không phải response.
 
-**Cách xử lý:** đọc stderr. Khi chạy server thủ công:
+**Bản mới** trả lỗi như **dữ liệu**: `isError: true` + payload có cấu trúc.
 
-```powershell
-my-geminiweb-mcp.exe 2> server-stderr.log
+```json
+{
+  "code": "SESSION_REDIRECTED",
+  "message": "Google redirected the request for account 'kimperiod0126'.",
+  "cause": "Gemini answered HTTP 302 and redirected to https://accounts.google.com/CookieMismatch.",
+  "remedy": "Call gemini_refresh to rotate the session cookie, then repeat the call. No manual login is needed.",
+  "account": "kimperiod0126",
+  "needsReharvest": false,
+  "retryable": true,
+  "retryAfterSeconds": 30
+}
 ```
 
-Nếu chạy qua MCP client, đọc log của client (Cursor: Developer Tools → Output → MCP).
+**Đọc `code` để biết cần làm gì:**
 
-**Lưu ý:** server được viết để **không** ném exception cho các lỗi nghiệp vụ — chúng được
-trả về dạng JSON (`error` + dữ liệu liên quan). Chỉ lỗi thật sự mới ném.
+| `code` | Nghĩa là | Làm gì |
+|---|---|---|
+| `SESSION_REDIRECTED` | Google từ chối request này, session **còn sống** | `gemini_refresh`, rồi gọi lại |
+| `SESSION_EXPIRED` | Cookie thật sự hết hạn | Harvest lại qua extension |
+| `MODEL_NOT_SELECTABLE` | Sai tên model | `gemini_models` → dùng đúng tên |
+| `NO_HEALTHY_ACCOUNT` | Pool không còn account dùng được | Harvest lại |
+| `API_ERROR` | Gemini từ chối request | Gọi lại |
+| `NETWORK_ERROR` | Lỗi mạng / timeout | Gọi lại |
+
+**Nếu vẫn thấy thông báo cũ:** binary đang chạy là bản cũ. Build lại:
+
+```powershell
+dotnet publish my-geminiweb-mcp/my-geminiweb-mcp.csproj -c Release -r win-x64
+```
+
+Và **kill process `my-geminiweb-mcp.exe` cũ** trước khi publish — file bị lock nếu
+server đang chạy.
+
+---
+
+## 302 → `accounts.google.com/CookieMismatch`
+
+**Đã sửa xong (P0.1, P0.2).** Nguyên nhân gốc: server gửi **full jar** (33 cookie).
+Google trả 302 khi cookie sibling thuộc epoch xoay cũ hơn `1PSIDTS`.
+
+**Quan trọng:** redirect **không** phải session chết — request 2-cookie ngay sau đó
+vẫn 200. Không được quy account là "chết".
+
+Đã sửa: chỉ gửi 2 cookie xác thực; redirect được báo bằng `SESSION_REDIRECTED`
+(không phải `SESSION_EXPIRED`); cooldown giảm từ 60 phút xuống 5 phút.
+
+Chi tiết: `my-geminiweb-mcp/docs/research/SYNTHESIS.md` §2, R1.
 
 ---
 
