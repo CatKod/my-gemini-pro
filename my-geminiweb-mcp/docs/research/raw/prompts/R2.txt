@@ -1,0 +1,31 @@
+You are researching an architectural problem. Read the file "D:\Class\ITSS 2\.work\research\FACTS.md" FIRST (it contains verbatim source extracts and measured facts). Do not read any other project file and do not look for project source code.
+
+# RESEARCH QUESTION
+Two independent processes each hold their own copy of the same cookie state, and they must be kept in sync without manual steps. What is the BEST architectural pattern to fix this?
+
+# CONTEXT (verbatim facts, see FACTS.md sections A and D)
+- Process 1 = C#/.NET MCP server. Reads `%LOCALAPPDATA%\MyGeminiWebMcp\accounts.json` ONCE at startup into RAM. Has NO reload method. It also runs a background keep-alive loop every ~20 min (jittered 5-240 min) that writes back to that file.
+- Process 2 = Python orchestrator. Writes `pools/<name>.json`. A manual CLI command copies into the C# file. The C# server must then be killed so Cursor respawns it and re-reads the file.
+- Process 2 also runs a Chrome instance per account (dedicated `--user-data-dir`) and reads cookies over CDP.
+- Process 1 also has a loopback HTTP bridge (port 9478+) that a browser extension POSTs cookies to; the bridge writes into the C# pool file directly.
+
+# SPECIFIC SUB-QUESTIONS
+1. The C# pool has a background keep-alive loop that WRITES the file while the Python side may also write it. What are the concrete race conditions and how do they produce "the sync ran but the values still don't match" (a documented symptom)?
+2. What is the correct pattern for a long-lived server to pick up an externally-edited config file? Compare at least: (a) poll the file on a timer, (b) watch the file (FileSystemWatcher) and reload on change, (c) reload-on-demand at the start of each tool call, (d) push via IPC/HTTP. Consider correctness under concurrent writers, atomicity, and the cost of a full re-parse.
+3. Should the two pools be MERGED into one file with one owner, or kept separate with a sync step? Which produces fewer failure modes, given that the C# server is a distributed NuGet package and the Python orchestrator is a local dev tool?
+4. Concurrency: what happens when a background keep-alive write lands between the Python write and the C# read? Design an atomic-write + versioning scheme that makes "read the newest complete state" always true.
+5. If the MCP server must be restarted for the new cookies to take effect, that is a hard UX failure (Cursor respawns it in ~10s but the user sees an error first). What design removes the restart requirement entirely?
+
+# OUTPUT
+Write your answer to "D:\Class\ITSS 2\.work\research\R2-pool-sync.md".
+Structure:
+- "## Findings" — numbered, each with a source URL you actually visited (for general claims) or "derived from FACTS.md" (for claims about this codebase).
+- "## Recommended design" — a concrete design: who owns the file, how writes are versioned, when the reader reloads, the atomicity contract. Include a short sequence diagram in text form.
+- "## Alternatives rejected" — table: option | why rejected.
+- "## Migration steps" — ordered, each independently verifiable.
+
+Rules:
+- Use web search for general claims about file watching, atomic writes, .NET file APIs, MCP server lifecycle. Every load-bearing general claim needs a URL you actually opened.
+- Do NOT invent APIs. If unsure, say "UNVERIFIED".
+- You are NOT to write project code. Design + research only.
+- Keep it dense.

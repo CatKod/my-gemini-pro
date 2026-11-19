@@ -1,0 +1,20 @@
+The research report has been completed and saved to [R5-session-architecture.md](file:///D:/Class/ITSS%202/.work/research/R5-session-architecture.md).
+
+### Core Takeaways
+
+1. **Recommended Architecture: Headed On-Demand / Scheduled "CDP Pulse" per Account**
+   * **Mechanism:** Maintain an isolated profile per account at `%LOCALAPPDATA%\OrchestratorChrome\<account>`. Every 12 hours (or on-demand when `__Secure-1PSIDTS` approaches expiration or fails), launch normal headed Chrome targeting `https://gemini.google.com/app` with `--remote-debugging-port` and `--user-data-dir`. Allow 5–8 seconds for Google's server to validate the master session and complete the W3C Device Bound Session Credentials (DBSC) TPM handshake, read the freshly minted `__Secure-1PSID` and `__Secure-1PSIDTS` via CDP `Storage.getCookies`, and close gracefully via CDP `Browser.close`.
+   * **Why it beats the alternatives:**
+     * *vs. Always-On Chrome (4 instances):* Consumes **zero idle RAM/CPU** (vs. 2.0–3.5 GB continuous RAM) and avoids Chrome Memory Saver / tab discarding (`chrome://discards`), which freezes background WebChannels and stops silent cookie renewals.
+     * *vs. Browser Extension Bridge:* Avoids the limitation where a single browser profile shares one cookie jar and cannot hold 4 separate `__Secure-1PSID` cookies simultaneously without the user manually opening 4 distinct profiles every day.
+     * *vs. Playwright/Selenium:* Runs clean Chrome binaries without `--enable-automation`, avoiding `navigator.webdriver = true` and Botguard detection ("This browser or app may not be secure").
+     * *vs. Chrome 136 Restrictions:* Bypasses the `--remote-debugging-port` block by using non-default, dedicated profile directories.
+
+2. **Does the Session Renew Silently Without a Human?**
+   * **YES.** As long as the master identity cookies (`SID`, `SSID`, `HSID`) remain valid in the dedicated profile directory and the machine's TPM hardware binding is preserved, simply opening `https://gemini.google.com/app` in Chrome causes Google to silently re-mint `__Secure-1PSIDTS` without prompting for a password or human interaction (verified empirically in `FACTS.md` section F.4).
+   * Standalone HTTP clients (e.g. C# `HttpClient`) **cannot** perform this renewal directly because they cannot sign DBSC cryptographic challenges (`Secure-Session-Challenge`).
+
+3. **Residual Risks That Cannot Be Engineered Away**
+   * **MFA/2FA Challenges (`needs_human`):** Triggered intermittently by Google's risk engine on IP/subnet changes or periodic audits. Automation must halt and alert the user to complete verification in the open window.
+   * **Account-Level Terms of Service Suspension:** Automated querying of consumer Google accounts violates Google ToS; requires request pacing/jitter and usage below abuse thresholds.
+   * **DBSC Phase 2 Transport Binding (Long-Term):** If Google mandates signed DBSC proofs on individual prompt RPCs, raw HTTP clients will be blocked, requiring requests to be proxied directly through Chrome via CDP.

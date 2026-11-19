@@ -1,0 +1,32 @@
+You are researching an operational problem. Read the file "D:\Class\ITSS 2\.work\research\FACTS.md" FIRST (it contains verbatim source extracts and measured facts). Do not read any other project file and do not look for project source code.
+
+# RESEARCH QUESTION
+The original user request was: "use gemini web mcp to call 4 Geminis in PARALLEL to evaluate our group's solution summary in a Google docx". The task was abandoned because (a) Gemini Web MCP burned too many tokens and (b) the C# MCP server has no Deep Research. What is the RIGHT way to run 4 parallel independent Gemini evaluations?
+
+# THE FACTS (see FACTS.md sections E, F and G)
+- The MCP server C# has 6 tools and NO Deep Research.
+- There is a separate "Antigravity CLI" lane (`agy`) with 2 independent quota pools, 6-8 parallel calls supported, models including `gemini-3.8-flash-high/medium/low`, `claude-sonnet-4-6`, `claude-opus-4-6-thinking`, `gpt-oss-120b-medium`.
+- The target document is a Google Sheets tab, not a .docx, and must be exported locally to be attached.
+- 4 Google AI Pro accounts exist in the cookie pool, each with `session_ok` verified.
+
+# SPECIFIC SUB-QUESTIONS
+1. Parallelism semantics: a single Gemini Web account = one long RPC stream. Can 4 separate accounts genuinely produce 4 CONCURRENT streams against gemini.google.com, or will Google serialise/throttle them (per-account quota, per-IP rate limit, shared session family)? Research what is actually known about Gemini web concurrency limits. Then compare against Antigravity CLI's documented parallel-batch behaviour.
+2. Token/cost accounting: the user complained "gemini web mcp dùng quá nhiều token". Clarify what "tokens" means in each lane — agent-side context tokens spent by the orchestrating model, vs the downstream model's own quota. Which lane actually leaks the orchestrator's context, and what design avoids it?
+3. Design the RIGHT fan-out architecture for "evaluate a document with 4 different reviewers": compare (a) 4 Antigravity parallel tasks, (b) 4 Gemini Web accounts in parallel, (c) a hybrid (Antigravity does the bulk reading/summarising, Gemini Web does one final high-value pass with the Advanced allowance). Recommend one and justify with the quota/latency/cost numbers.
+4. For a "evaluate a document" task, what is the correct prompt decomposition? Propose 4 distinct reviewer personas/angles that produce non-overlapping value (not 4 copies of the same prompt), and state what each one's output artifact should be.
+5. What is the right way to get the Google Sheets tab into a form the tools can consume? Options: export tab -> .xlsx -> attach; export -> .docx via a script; copy range -> .md/.txt. Recommend one and say what tool does it (the Google Sheets MCP server can read values; `office-mcp` can build .docx from markdown; `excel_from_markdown` exists).
+
+# OUTPUT
+Write your answer to "D:\Class\ITSS 2\.work\research\R4-parallel-fanout.md".
+Structure:
+- "## Findings" — numbered, each with the source URL you actually visited (for external claims) or "derived from FACTS.md".
+- "## Concurrency analysis" — a table comparing the two lanes on: true parallelism, quota unit, wall-clock for 4 reviews, orchestrator token cost, failure isolation.
+- "## Recommended architecture" — the concrete plan for the ORIGINAL user request, step by step, with which tool does what.
+- "## Reviewer prompt decomposition" — 4 distinct angles, each with its brief and expected output.
+- "## Risks" — what could still go wrong.
+
+Rules:
+- Use web search for external claims. Every load-bearing claim needs a URL you actually opened.
+- Do NOT invent APIs or tool names. Only name tools that appear in FACTS.md or the MCP tool catalogue.
+- You are NOT to write project code.
+- Keep it dense.

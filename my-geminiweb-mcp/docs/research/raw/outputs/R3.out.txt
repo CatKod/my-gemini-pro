@@ -1,0 +1,28 @@
+The research deliverable has been written to [R3-error-contract.md](file:///D:/Class/ITSS%202/.work/research/R3-error-contract.md) and its existence and integrity on disk have been verified.
+
+### Summary of Key Findings
+
+1. **Root Cause of `"An error occurred invoking 'gemini_chat'."`**:
+   In the official C# SDK (`modelcontextprotocol/csharp-sdk`), `src/ModelContextProtocol.Core/Server/McpServerImpl.cs` implements:
+   ```csharp
+   private static CallToolResult CreateToolCallErrorResult(
+       RequestContext<CallToolRequestParams> request, Exception exception) => new()
+   {
+       IsError = true,
+       Content = [new TextContentBlock { 
+           Text = exception is McpException 
+               ? $"An error occurred invoking '{request.Params?.Name}': {exception.Message}" 
+               : $"An error occurred invoking '{request.Params?.Name}'." 
+       }],
+   };
+   ```
+   Because `GeminiAuthException` and standard .NET exceptions (`HttpRequestException`, `TimeoutException`) do not inherit from `McpException`, the SDK swallows `exception.Message` and returns the generic error string with no diagnostics.
+
+2. **MCP Specification Normative Requirement**:
+   Per [MCP Tools Specification](https://spec.modelcontextprotocol.io/specification/2024-11-05/server/tools/) and [schema.ts](https://github.com/modelcontextprotocol/specification/blob/main/schema/2024-11-05/schema.ts), domain failures (bad cookies, HTTP 302, unknown models, missing files) **MUST** be reported inside a `CallToolResult` with `isError: true`, rather than as JSON-RPC protocol error objects (`-32601`, etc.). Protocol errors break the agent execution loop, whereas `isError: true` feeds directly into the LLM context so it can self-correct.
+
+3. **Recommended Error Schema & Contract**:
+   A machine-readable payload `{ ok: false, code, message, cause, remedy, account, needsReharvest, retryable, retryAfterSeconds, details }` is defined in [R3-error-contract.md](file:///D:/Class/ITSS%202/.work/research/R3-error-contract.md#L76-L116) along with a per-category resolution table for all 7 error categories identified in `FACTS.md`.
+
+4. **C#/.NET Native AOT Implementation Path**:
+   Tool methods should return `Task<CallToolResult>`, encapsulate execution in top-level `try/catch` blocks, map caught exceptions directly into `McpToolErrorPayload`, and serialize via Native AOT-safe `System.Text.Json` source generation or `JsonObject` building into `TextContentBlock.Text`.

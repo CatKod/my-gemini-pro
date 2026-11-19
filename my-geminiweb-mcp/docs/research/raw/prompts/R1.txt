@@ -1,0 +1,25 @@
+You are researching an architectural problem. Read the file "D:\Class\ITSS 2\.work\research\FACTS.md" FIRST (it contains verbatim source extracts and measured facts). Do not read any other project file and do not look for project source code.
+
+# RESEARCH QUESTION
+How can a browser-extension-based cookie bridge for a Google-account web session be made RELIABLE so that the user NEVER has to log in manually again, across many separate tool sessions?
+
+# SPECIFIC SUB-QUESTIONS
+1. Google session lifetime for web sessions: what is the ACTUAL expiry model for the `__Secure-1PSID` / `__Secure-1PSIDTS` cookie pair in a browser? Use web search. What is the role of `__Secure-1PSIDCC`, `SID`, `SSID`, `APISID`, `__Secure-3PSID`? Which of them constitute a "persistent" session that survives `1PSID` expiry?
+2. The `accounts.google.com/RotateCookies` endpoint: what is the documented/observed behaviour? Does it mint a NEW `__Secure-1PSIDTS`? Does it extend the server-side expiry? What does a 429 mean and what is a safe call cadence? Cite sources.
+3. The "CookieMismatch" page on accounts.google.com: what causes Google to serve `accounts.google.com/CookieMismatch` when a request carries a cookie set that mixes a CURRENT session pair with STALE sibling cookies (e.g. `NID`, `__Secure-3PSID`, `__Host-*` from a different session generation)? This is the crux — research it specifically. Does sending the full jar cause the session to be invalidated on the server side?
+4. Based on 1-3: what is the RECOMMENDED cookie set and request shape for a headless HTTP client that talks to gemini.google.com using browser-harvested cookies? Should it send only the 2 auth cookies, or the full jar?
+5. What are known failure modes where a session "dies" but the cookies are still present on disk? Rank the causes by likelihood for a pool of 4 accounts on one machine.
+
+# OUTPUT
+Write your answer to "D:\Class\ITSS 2\.work\research\R1-session-lifetime.md".
+Structure:
+- "## Findings" — one numbered finding per paragraph, each with the source URL you actually visited. Mark anything you could NOT verify as "UNVERIFIED".
+- "## Recommended request shape" — the exact cookie set + headers + cadence.
+- "## Failure-mode ranking" — a table: cause | likelihood | detection method | fix.
+- "## Open questions" — what still needs a local experiment.
+
+Rules:
+- Use web search. Every load-bearing claim needs a URL you actually opened. If a URL does not resolve, say so and drop the claim.
+- Do NOT invent APIs, endpoints, or headers. If you are not sure a thing exists, say "UNVERIFIED".
+- You are NOT to write any project code. Research only.
+- Keep it dense: no filler, no restating the FACTS file.

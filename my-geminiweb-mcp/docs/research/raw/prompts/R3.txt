@@ -1,0 +1,34 @@
+You are researching an architectural problem. Read the file "D:\Class\ITSS 2\.work\research\FACTS.md" FIRST (it contains verbatim source extracts and measured facts). Do not read any other project file and do not look for project source code.
+
+# RESEARCH QUESTION
+How should an MCP server (C#/.NET) handle ERRORS so the calling agent can diagnose them without guesswork?
+
+# THE DOCUMENTED PROBLEM (verbatim from the user's issue report)
+```
+### 1.3 `gemini_chat` báo lỗi không có chi tiết
+gemini_chat (prompt "ping") → "An error occurred invoking 'gemini_chat'."
+- Lỗi chung chung, **không có stack/chi tiết** → không phân biệt được lỗi cookie, lỗi model, hay lỗi mạng.
+- Xảy ra với cả: không pin account, pin account, có/không `model`.
+- Đây là điểm gây mất thời gian nhất: phải suy ngược qua `gemini_check` mới biết nguyên nhân.
+```
+
+# SPECIFIC SUB-QUESTIONS
+1. What does the MCP specification actually say about how a server should report a tool error? Look up the Model Context Protocol specification (modelcontextprotocol.io) for error handling in tool invocation. Cite the exact section and quote the normative text about `isError` content results vs JSON-RPC protocol errors. Which is the recommended way to report a *business* failure (bad cookie) vs a *protocol* failure (malformed request)?
+2. What is the current behaviour of the official C# SDK (`ModelContextProtocol` NuGet package) when a tool method throws? Does it swallow the exception into a generic message? Find the actual behaviour — read the SDK source on GitHub (`modelcontextprotocol/csharp-sdk`) and quote the relevant code that produces "An error occurred invoking '<tool name>'." if you can find it.
+3. Design an error taxonomy for this server's tools. Proposed categories based on FACTS.md: expired/invalid session (needs re-harvest), HTTP 302 redirect to a sign-in or CookieMismatch page, unknown or non-selectable model, network timeout, file attachment too large or wrong type, no healthy account in pool, attachment file missing. For EACH: should it be (a) a JSON-RPC protocol error, (b) a tool result with `isError: true` and a structured payload, or (c) a successful result with a status field? Justify with the spec.
+4. What exact structured fields should the error payload contain so that an AI agent can decide its next action WITHOUT extra round trips? Propose a schema: `{ code, message, cause, remedy, account, needsReharvest, retryable, retryAfterSeconds }` or better. State which fields are load-bearing and why.
+5. Look at how other MCP servers in the wild report actionable errors (e.g. filesystem servers, git servers, Playwright MCP). What patterns work well for an AI agent consumer? Cite what you actually read.
+
+# OUTPUT
+Write your answer to "D:\Class\ITSS 2\.work\research\R3-error-contract.md".
+Structure:
+- "## Findings" — numbered, each with the source URL you actually visited.
+- "## MCP spec requirements" — quote the normative text with its section URL.
+- "## Recommended error contract" — a concrete schema + a per-category table: category | mechanism | payload fields | agent's expected next action.
+- "## Implementation notes for the C# SDK" — what to change in the tool methods, in enough detail to implement, but WITHOUT writing the final code.
+
+Rules:
+- Use web search and read the spec + SDK source. Every load-bearing claim needs a URL you actually opened.
+- If you cannot find the exact source of the "An error occurred invoking" string, say so and say what you searched.
+- Do NOT invent APIs. If unsure, say "UNVERIFIED".
+- Keep it dense.

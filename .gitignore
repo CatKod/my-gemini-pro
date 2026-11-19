@@ -68,6 +68,7 @@ logs/
 [Ll]og/
 [Ll]ogs/
 artifacts/
+publish-p0/
 *.user
 *.suo
 *.userosscache

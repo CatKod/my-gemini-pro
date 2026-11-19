@@ -1,0 +1,15 @@
+The research and architectural design have been completed and written to:
+[R2-pool-sync.md](file:///D:/Class/ITSS%202/.work/research/R2-pool-sync.md)
+
+### Key Architectural Takeaways
+
+1. **Root Cause of the "Sync Ran but Values Don't Match" Bug:**
+   - **Stale Memory Overwrite:** The C# server loads `accounts.json` once into RAM at startup. Its background `SessionKeepAlive` loop periodically calls `pool.Save()`, serializing its stale in-memory state and blindly overwriting Python's disk updates.
+   - **In-Memory Lockout:** When keep-alive fails (exacerbated by sending `fullJar: true`, which triggers Google `CookieMismatch` redirects), C# locks the account out for 60 minutes in an in-memory dictionary (`_lastAuthFailure`), ignoring disk updates until process termination.
+
+2. **Core Architectural Recommendation (Single Source of Truth + Push-Primary / JIT-Reload Fallback):**
+   - **Eliminate Dual Pools:** Deprecate `pools/*.json` and the manual `mcp-sync` CLI. The canonical store is `%LOCALAPPDATA%\MyGeminiWebMcp\accounts.json`.
+   - **Push-Primary IPC via Existing Bridge:** Python CDP harvest pushes directly to C#'s active loopback HTTP bridge (`POST /api/cookies` on port 9478+). C# updates RAM, clears `_lastAuthFailure` cooldowns, and writes to disk.
+   - **JIT Reload Fallback:** Before every tool invocation (`gemini_chat`) and keep-alive loop, C# executes `AccountPool.ReloadIfChanged()`, checking `File.GetLastWriteTimeUtc(path)`. If updated externally while C# was idle, it reloads into RAM and resets failure cooldowns.
+   - **Atomic NTFS Swap Contract:** All writes use same-directory temporary files swapped via `MoveFileExW` / `os.replace` / `File.Move(..., overwrite: true)` with a 3-try retry loop, avoiding sharing violations and corrupt reads.
+   - **No Restart Required:** Zero Cursor drops, zero 10-second respawn penalties, and sub-millisecond sync latency.

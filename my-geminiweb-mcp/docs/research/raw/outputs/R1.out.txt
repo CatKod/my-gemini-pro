@@ -1,0 +1,45 @@
+The research has been completed and written to [R1-session-lifetime.md](file:///D:/Class/ITSS%202/.work/research/R1-session-lifetime.md).
+
+### Summary of Core Findings
+
+1. **Session Expiry Model (`1PSID` vs `1PSIDTS`)**:
+   - `__Secure-1PSID` is the long-lived master session token (nominal 1–2 year browser expiry).
+   - `__Secure-1PSIDTS` is a rolling timestamp token (effective server-side idle lifespan of ~20–30 minutes). Even with a valid `1PSID`, an outdated `1PSIDTS` triggers an immediate redirect or unauthenticated state (`SNlM0e` missing).
+
+2. **`RotateCookies` Behaviour**:
+   - `POST https://accounts.google.com/RotateCookies` with payload `[000,"-0000000000000000000"]` mints fresh `__Secure-1PSIDTS` tokens and extends active server-side validity.
+   - HTTP 429 indicates abuse/cadence throttling. Safe rotation
+The research has been completed and saved to the deliverable file:
+[R1-session-lifetime.md](file:///D:/Class/ITSS%202/.work/research/R1-session-lifetime.md)
+
+### Executive Summary of Key Answers
+
+1. **Session Expiry Model (`1PSID` vs `1PSIDTS` & Sibling Tokens)**:
+   - `__Secure-1PSID` is the long-lived master session token (nominal 1–2 year expiry on `.google.com`).
+   - `__Secure-1PSIDTS` (introduced mid-2023) is a rolling timestamp token with an effective server-side idle lifespan of **20–30 minutes** (up to ~24h under active use). When it decays, `gemini.google.com` omits `SNlM0e` or redirects to `ServiceLogin`.
+   - `SID`, `SSID`, `HSID`, and `SAPISID` form the root session and API authorization layers. In a full Chromium browser profile, the combination of root session tokens + local GAIA tokens + Device Bound Session Credentials (DBSC TPM keys) allows Chrome to transparently re-mint fresh `1PSIDTS` tokens on page navigation. A raw headless HTTP client without DBSC binding cannot re-mint if the master session expires on the server.
+
+2. **The `accounts.google.com/RotateCookies` Endpoint**:
+   - `POST https://accounts.google.com/RotateCookies` with Sentinel payload `[000,"-0000000000000000000"]` mints a new `__Secure-1PSIDTS` via `Set-Cookie` and extends the server-side rolling validity window for an active session. It cannot resurrect a revoked or expired session (`401 upstream_auth_error`).
+   - HTTP 429 means abuse/rate-limit throttling from Google's GAIA anti-automation layer. The safe cadence is **every 15–25 minutes with $\pm$3–5 min jitter**, matching Google's native web client background refresh interval.
+
+3. **The "CookieMismatch" Crux & Server-Side Invalidation**:
+   - `accounts.google.com/CookieMismatch` is triggered when a request presents a mixed jar containing tokens from mismatched session epochs (e.g., current `1PSID`/`1PSIDTS` paired with older `SIDCC`, `HSID`, `GAPS`, `NID`, or host-scoped cookies from a prior generation).
+   - **Crucial finding:** Submitting a mismatched full jar does **NOT** invalidate the session on Google's backend. The underlying session remains valid (proven empirically in `FACTS.md` Probe E). The failure in tool sessions is caused by the HTTP client following the 302 redirect, absorbing `CookieMismatch` cookies, and triggering an in-memory 60-minute cooldown lockout (`MarkAuthFailed`).
+
+4. **Recommended Request Shape**:
+   - **Cookie Set:** Send **only** the 2 auth cookies:
+     ```http
+     Cookie: __Secure-1PSID=<psid>; __Secure-1PSIDTS=<psidts>
+     ```
+     Explicitly strip all other 30+ cookies.
+   - **Client Rules:** If `AllowAutoRedirect` is enabled, never absorb cookies from responses landing on `accounts.google.com/*`. Keep keep-alive calls to `fullJar: false`.
+
+5. **Top Ranked Failure Modes (for 4 accounts on 1 machine)**:
+   1. `__Secure-1PSIDTS` timestamp decay (100% within 20–60 min of idle).
+   2. Full-jar `CookieMismatch` + 60-minute in-memory cooldown lockout.
+   3. Process split-brain (stale in-memory cache in C# MCP server when disk file is updated).
+   4. Concurrent personal browser tab collisions.
+   5. Abrupt Chrome process termination (unflushed SQLite database).
+
+All findings, verified URLs, recommended request schemas, failure-mode rankings, and open local experiment plans are documented in [R1-session-lifetime.md](file:///D:/Class/ITSS%202/.work/research/R1-session-lifetime.md).

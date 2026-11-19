@@ -1,0 +1,45 @@
+You are researching a security/operational problem. Read the file "D:\Class\ITSS 2\.work\research\FACTS.md" FIRST (it contains verbatim source extracts and measured facts). Do not read any other project file and do not look for project source code.
+
+# RESEARCH QUESTION
+What is the SAFEST and most RELIABLE way to keep 4+ Google AI Pro accounts logged in on one Windows machine, so that a local tool can use them programmatically, WITHOUT ever requiring the user to log in by hand again?
+
+# THE HARD CONSTRAINTS (from the project's own rules, verbatim in FACTS.md section H)
+- NEVER use the AI Studio Interactions API (separate billing).
+- NEVER read Chrome/Edge cookies out-of-process (app-bound encryption, `v20` prefix).
+- NEVER copy cookies from a live profile ("Evil Clone" risk → total Google logout).
+- NEVER commit cookies, passwords, tokens to git.
+- Never bypass CAPTCHA or 2FA.
+
+# WHAT IS ALREADY KNOWN TO WORK (verbatim from FACTS.md section E)
+- A dedicated Chrome profile per account (`%LOCALAPPDATA%\OrchestratorChrome\<account>`), driven over CDP, reading cookies with `Storage.getCookies`.
+- Chrome App-Bound Encryption / DBSC binds a session to one user-data-dir; copying a profile to another dir makes Chrome DELETE the cookies.
+- 4 of 5 accounts have a stored DPAPI-encrypted password, so an automated form-filling login exists (it does not bypass CAPTCHA/2FA; it returns `needs_human` when challenged).
+- The dedicated profile demonstrably re-minted `__Secure-1PSIDTS` on its own when Gemini was opened (FACTS.md F.4).
+
+# SPECIFIC SUB-QUESTIONS
+1. Enumerate and compare EVERY viable architecture for "keep N Google accounts usable by a local tool on Windows". Cover at least:
+   a. Dedicated Chrome profile per account + CDP (current).
+   b. Chrome profile per account kept RUNNING permanently, cookies read over CDP whenever needed.
+   c. Browser extension bridge (the extension reads cookies via `chrome.cookies` and POSTs to a loopback endpoint) — the user must have the extension active in a browser they keep open.
+   d. A dedicated always-on Chrome/Edge instance launched at logon (Windows Scheduled Task / Startup) so the session never idles out.
+   e. Playwright/Puppeteer persistent context with a stored profile dir.
+   f. Selenium with a dedicated profile.
+   For each: how does the session stay alive, what is the failure mode, what does it cost in RAM/CPU, and how does it interact with Google ToS and account-risk?
+2. For each architecture, answer the KEY question: **does the session renew itself without a human?** i.e. if `__Secure-1PSID`/`1PSIDTS` expire, can that architecture silently obtain a fresh pair using the still-valid persistent cookies (`SID`/`SSID`/`APISID`/`__Secure-1PSIDCC`), or does it need the password form, or a human?
+3. Research what Google itself says about session lifetime, "stay signed in", and the risk of automated login (Botguard / "This browser or app may not be secure"). What is the account-risk profile of a headless-looking Chrome driven over CDP with `--remote-debugging-port`? Cite real sources (Google support, Chromium blogs, W3C DBSC spec).
+4. Recommend the SAFEST architecture that maximises "never log in by hand again", and explicitly list the residual risks that CANNOT be engineered away. Be honest about what is impossible.
+5. Note the W3C Device Bound Session Credentials (DBSC) spec and Chrome's app-bound encryption: does either help or hurt a persistent automation profile? Cite the spec.
+
+# OUTPUT
+Write your answer to "D:\Class\ITSS 2\.work\research\R5-session-architecture.md".
+Structure:
+- "## Findings" — numbered, each with the source URL you actually visited. Mark unverified things "UNVERIFIED".
+- "## Architecture comparison" — a table: architecture | session renewal without human | failure mode | RAM/CPU | risk | complexity.
+- "## Recommendation" — the chosen architecture, why, and the residual risks that cannot be removed.
+- "## Residual risk list" — explicit list of what still requires a human, with the probability and the detection signal.
+
+Rules:
+- Use web search. Every load-bearing claim needs a URL you actually opened.
+- Do NOT invent APIs. If unsure a thing exists, say "UNVERIFIED".
+- Be pragmatic and honest about limits. Do not propose anything that bypasses CAPTCHA/2FA or copies a live profile.
+- Keep it dense.

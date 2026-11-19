@@ -1,0 +1,36 @@
+The robustness research report has been completed and written to:
+[R6-robustness.md](file:///D:/Class/ITSS%202/.work/research/R6-robustness.md)
+
+---
+
+### Key Findings & Architecture Summary
+
+#### 1. Root Cause of the 302 Mystery (FACTS.md § F.3)
+The transient HTTP 302 redirect that affected all 4 accounts and self-healed in 5 minutes is primarily explained by **H1 (Keep-Alive Full-Jar Session Poisoning)** compounded by **H2 (Multi-Account Burst Throttling)**:
+- **Keep-Alive Full-Jar Request**: `SessionKeepAlive` executes `InitializeAsync(fullJar: true)` on boot. Standalone probes C/D proved that presenting the full 30-cookie jar without Device Bound Session Credentials (DBSC) hardware attestation immediately triggers Google's redirect to `accounts.google.com/CookieMismatch`.
+- **Session Quarantine Window**: When Google's edge gateway detects a mismatched session payload, it flags the GAIA session family in a 3–5 minute quarantine penalty box during which all incoming requests (even 2-cookie requests) receive HTTP 302 redirects.
+- **Self-Healing at $t \approx 5$ min**: Once the penalty window elapses without additional mismatched requests, the session returns to normal standing, and subsequent 2-cookie requests return HTTP 200 with `SNlM0e`.
+- **The .NET Exception**: `response.EnsureSuccessStatusCode()` throws `HttpRequestException: Response status code does not indicate success: 302 (Found)` because the redirect was unhandled or blocked by auto-redirect policies.
+
+---
+
+### Summary of Resilience & Observability Design
+
+| Area | Recommended Design | Concrete Parameters |
+|---|---|---|
+| **Silent Logout Detection** | 3-tier boundary pipeline: (1) Intercept 3xx status codes (`AllowAutoRedirect = false`); (2) Inspect `Location` header (`/CookieMismatch` vs `/ServiceLogin`); (3) Affirmative token extraction (`SNlM0e`) + negative HTML marker scan (`<title>Google Accounts</title>`). | Classify into `SessionPoisonedException` (transient) vs `SessionExpiredException` (hard). |
+| **Retry Policy** | Full Jitter Exponential Backoff ($S = \text{random}(0, \min(cap, base \times 2^{\text{attempt}-1}))$). | `MaxRetries = 3`, `BaseDelay = 1.5s`, `MaxDelay = 15.0s`. Only for network drops, 5xx, and 429. |
+| **Circuit Breaker** | 3-State (Closed, Open, Half-Open) per account + Global Pool Breaker. Replaces the punitive 60-minute lockout. | `DegradedQuarantineDuration = 300s` (5 min), `TransientDuration = 30s`, `AuthExpiredDuration = 3600s` (or until `accounts.json` file event). Pool trip threshold: $\ge 75\%$ accounts. |
+| **Per-Account State Machine** | 6 explicit states: `UNINITIALIZED`, `PROBING`, `HEALTHY`, `DEGRADED_QUARANTINE`, `RATE_LIMITED`, `AUTH_EXPIRED`. | Transitions on exact HTTP status and redirect targets; half-open allows exactly 1 trial probe (2-cookie only). |
+| **Observability & Redaction** | Single-line OpenTelemetry NDJSON records. Strict scrubbing of cookie values, passwords, prompt content, and URL query strings. | Log cookie fingerprints only (e.g. `psid_fp: "...9Dcv9"`), strip redirect URLs to `scheme://host/path`, redact all `Cookie:` headers. |
+
+---
+
+### Next Experiments (Ordered)
+1. **Experiment 1**: Induce and measure the `CookieMismatch` 5-minute quarantine via standalone Python probe.
+2. **Experiment 2**: Capture exact HTTP 302 `Location` header in .NET with `AllowAutoRedirect = false`.
+3. **Experiment 3**: Concurrency stress test on `CookieJar` to check for thread-unsafe mutations during `Absorb` + `ToHeader`.
+4. **Experiment 4**: Multi-account burst test (12 parallel requests) to verify edge risk scoring thresholds.
+5. **Experiment 5**: Autonomous re-harvest probe in dedicated Chrome profile to verify if `__Secure-1PSID` can be re-minted without user prompts.
+
+The full deliverable with citations, mathematical formulas, state diagrams, and runnable test scripts is preserved in [R6-robustness.md](file:///D:/Class/ITSS%202/.work/research/R6-robustness.md).

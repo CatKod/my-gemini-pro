@@ -25,6 +25,10 @@ my-geminiweb-mcp/
     └── my-geminiweb-mcp.slnx
 ```
 
+**Tài liệu:**
+- [`my-geminiweb-mcp/docs/ARCHITECTURE.md`](my-geminiweb-mcp/docs/ARCHITECTURE.md) — kiến trúc & các bẫy đã verify
+- [`my-geminiweb-mcp/docs/research/`](my-geminiweb-mcp/docs/research/README.md) — **hồ sơ deep research 2026-11-19**: vì sao 4 account chết đồng loạt, vì sao `gemini_chat` báo lỗi mù, và kế hoạch P0→P2
+
 **Vì sao hướng mới:** bản Python hiện tại phải tự quản lý CDP, cookie, profile
 Chrome, retry, watchdog, quarantine — nhiều bề mặt lỗi. Bản .NET chính thức
 được maintain cùng SDK MCP, đóng gói self-contained, có sẵn khung NuGet/config

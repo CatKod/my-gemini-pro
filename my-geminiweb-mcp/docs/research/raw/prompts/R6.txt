@@ -1,0 +1,40 @@
+You are researching a robustness problem. Read the file "D:\Class\ITSS 2\.work\research\FACTS.md" FIRST (it contains verbatim source extracts and measured facts). Do not read any other project file and do not look for project source code.
+
+# RESEARCH QUESTION
+What is the right ROBUSTNESS design for a local MCP server that depends on an external web service (gemini.google.com) whose availability, session state, and behaviour change without notice?
+
+# THE UNEXPLAINED BEHAVIOUR (FACTS.md section F.3 — the highest-value finding, verify and explain it)
+Right after a manual re-login + pool sync, the MCP server returned HTTP **302** for all 4 accounts:
+```
+{'account': 'kimperiod0126', 'ok': False, 'error': 'Response status code does not indicate success: 302 (Found).'}
+```
+But:
+- Python with the SAME cookies read from the SAME pool file → 200 + token present.
+- A standalone C# program with the SAME cookies, SAME URL, SAME headers → 200 + token present.
+- The full 30-cookie jar → redirected to `accounts.google.com/CookieMismatch`.
+- ~5 minutes later, with NO cookie change and NO restart, the SAME MCP server → `ok: True` for all 4.
+
+The MCP server's distinctive behaviour vs the probes: a background keep-alive loop runs every ~20 min (jittered 5–240 min) and calls `InitializeAsync(fullJar: true)` — i.e. it sends the FULL jar — followed by `RotateCookiesAsync`. It also runs `InitializeAsync()` (2-cookie only) on every `gemini_check`.
+
+# SPECIFIC SUB-QUESTIONS
+1. Reason about the 302. List every plausible mechanism that explains "same cookies, standalone C# = 200, running MCP server = 302, then self-heals in 5 minutes". Consider at minimum: (a) the keep-alive's full-jar request triggering a server-side `CookieMismatch` that poisons the session family; (b) the `RotateCookies` POST rotating the server-side session and invalidating the old cookie pair; (c) per-account concurrent requests from keep-alive + user request interleaving; (d) Google's adaptive risk scoring; (e) HTTP connection reuse / DNS / IPv6 vs IPv4 flapping; (f) clock skew. For each: state what evidence would confirm or kill it, and design the experiment.
+2. What is the general engineering pattern for "an HTTP client that gets a 302 to a sign-in or a mismatch page when it should get 200"? How should the client DETECT that it was silently logged out / redirected, distinct from a network error? Consider: checking the final URL host, checking for a marker in the body, checking for the absence of the expected token.
+3. Retry / circuit-breaker / backoff design for a client that talks to an external service whose failure modes are silent. Propose concrete parameters and justify them.
+4. Health-check design: how should a pool of accounts decide "this account is dead" vs "this account is temporarily degraded"? Currently a single auth failure puts an account in a 60-minute cooldown. Is that right? Propose a state machine per account with explicit states and transitions.
+5. Observability: what should be logged (and what must NEVER be logged) so that a future session can diagnose a death without a human? Propose a structured log line format and a redaction rule set. This matters a lot: the tool is a distributed NuGet package used by an AI agent across many sessions.
+
+# OUTPUT
+Write your answer to "D:\Class\ITSS 2\.work\research\R6-robustness.md".
+Structure:
+- "## Findings" — numbered, each with a source URL you actually visited (for general claims) or "derived from FACTS.md".
+- "## 302 hypotheses" — a table: hypothesis | mechanism | confirming experiment | likelihood | cheap-to-test?
+- "## Recommended resilience design" — detection, retry, circuit breaker, per-account state machine, with concrete parameters.
+- "## Observability spec" — the log line format + redaction rules.
+- "## Next experiments" — ordered list of local experiments, each with the exact command/script to run and what result would prove what.
+
+Rules:
+- Use web search for general claims. Every load-bearing general claim needs a URL you actually opened.
+- Do NOT invent APIs. If unsure, say "UNVERIFIED".
+- You are NOT to write project code.
+- Be concrete: numbers, thresholds, state names.
+- Keep it dense.

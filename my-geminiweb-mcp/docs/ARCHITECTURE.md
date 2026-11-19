@@ -349,3 +349,17 @@ Ba lựa chọn đã cân nhắc:
 | `my-geminiweb-orchestrator/reports/_mcp_e2e.py` | E2E: bridge token → harvest → 5 tool → chat |
 | `my-geminiweb-orchestrator/reports/_mcp_e2e2.py` | E2E: full jar, multi-account, refresh |
 | `my-geminiweb-orchestrator/reports/_mcp_e2e3.py` | E2E: phiên chết → needsReharvest → failover |
+
+---
+
+## 8. Hồ sơ nghiên cứu 2026-11-19
+
+Sự cố lần 2026-11-19 (4 account chết đồng loạt, `gemini_chat` báo lỗi mù, pool không
+reload từ đĩa) đã được điều tra bằng 6 nhánh Antigravity CLI + 7 probe cục bộ.
+
+Toàn bộ hồ sơ — báo cáo sự cố, facts verbatim, 6 báo cáo nghiên cứu, tổng hợp và
+kế hoạch P0→P2 — nằm ở [`docs/research/`](research/README.md).
+
+Kết luận quan trọng nhất: **chỉ gửi 2 cookie xác thực**, không gửi full jar; và
+**redirect không phải là session chết** (xem [R1](research/R1-session-lifetime.md) và
+[SYNTHESIS §2](research/SYNTHESIS.md)).

@@ -1,0 +1,24 @@
+The operational research on running 4 parallel independent Gemini evaluations has been completed and saved to:
+
+[R4-parallel-fanout.md](file:///D:/Class/ITSS%202/.work/research/R4-parallel-fanout.md) *(Confirmed created on disk, 153 lines)*
+
+### Executive Summary of Results
+
+1. **Why Gemini Web MCP Failed the 4-Way Parallel Task**:
+   - **Concurrency & WAF Throttling**: Reverse-engineered `batchexecute` RPCs (`gemini.google.com`) are not designed for burst concurrency. Parallel calls from one IP trigger GFE anti-abuse defenses (HTTP 429, CAPTCHA `/sorry/Index`, and session cookie invalidation).
+   - **Process & Cookie State Poisoning**: In `MyGeminiWebMcp`, accounts share an `HttpClient` and host RAM state. Background `SessionKeepAlive` sending full cookie jars triggers Google's session-binding checks (`CookieMismatch`), causing transient 302 redirects across all accounts.
+   - **Orchestrator Context Leakage**: Returning 4 verbose document evaluations directly into Cursor's tool-result history injects 8,000–16,000 tokens into the parent conversation, causing recurring token billing and severe context bloat on subsequent turns.
+
+2. **The Right Architecture: Pure Antigravity Dynamic Workflow (`run_workflow`)**:
+   - **Data Ingestion**: Use `google-sheets` MCP tool `get_values` to read tab `ソリューションインタビューサマリ` (`gid=258480512`) from spreadsheet `1r7snITCBE5S0K1w6gVIBk7cTYVpIzgC-EisZHxMRddA`, converting the tabular grid into a clean Markdown table (`scratch/solution_interview_summary.md`).
+   - **Parallel Fan-Out**: Use `run_workflow` with the `parallel()` primitive across Antigravity's 2 quota pools (supporting 6–8 concurrent streams natively). All 4 reviewers run simultaneously with wall-clock latency bounded by the single slowest reviewer (~15–30s).
+   - **Context Shielding**: Each reviewer writes its full report directly to disk (`scratch/eval-<persona>.md`) and returns a minimal JSON schema object to the orchestrator (<250 tokens total).
+   - **Document Packaging**: Use `office-mcp-server` (`word_from_markdown`) or `mcp_office-mcp_word_create_document` to package the synthesized evaluation into an academic `.docx` deliverable.
+
+3. **Orthogonal Reviewer Prompt Decomposition**:
+   - **Reviewer 1**: *Problem-Solution Fit & Customer Validation Critic* &rarr; [eval-1-problem-solution-fit.md](file:///D:/Class/ITSS%202/.work/research/eval-1-problem-solution-fit.md)
+   - **Reviewer 2**: *Technical Feasibility & Architectural Risk Auditor* &rarr; [eval-2-technical-feasibility.md](file:///D:/Class/ITSS%202/.work/research/eval-2-technical-feasibility.md)
+   - **Reviewer 3**: *MVP Scope & Feature Prioritization Strategist* &rarr; [eval-3-mvp-scope-prioritization.md](file:///D:/Class/ITSS%202/.work/research/eval-3-mvp-scope-prioritization.md)
+   - **Reviewer 4**: *Research Methodology & Academic Rubric Auditor* &rarr; [eval-4-methodology-rigor.md](file:///D:/Class/ITSS%202/.work/research/eval-4-methodology-rigor.md)
+
+Detailed quantitative comparisons, findings with verified citations, step-by-step tool workflows, prompt briefs, and operational risk mitigations are documented in [R4-parallel-fanout.md](file:///D:/Class/ITSS%202/.work/research/R4-parallel-fanout.md).
