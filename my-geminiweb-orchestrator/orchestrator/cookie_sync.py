@@ -985,6 +985,285 @@ def _auth_cookies(cookies: dict[str, str]) -> dict[str, str]:
     return {n: cookies[n] for n in (REQUIRED, OPTIONAL) if cookies.get(n)}
 
 
+# ---------------------------------------------------------------------------
+# Tự làm mới session (P1.1) — không cần đăng nhập tay
+# ---------------------------------------------------------------------------
+
+#: Cookie "họ bền" — tồn tại lâu, KHÔNG bị xoá khi renew.
+#:
+#: Verify (2026-11-19, `tests/probe_renew_all.py`): xoá đúng cặp
+#: `__Secure-1PSID` + `__Secure-1PSIDTS` thì Google tự mint lại cặp mới từ
+#: các cookie bền này — **không hỏi mật khẩu, không hỏi 2FA**.
+#:
+#: `REQUIRED` = phải có đủ, thiếu 1 là profile đã bị đăng xuất hẳn.
+#: `OPTIONAL` = có thì tốt, thiếu vẫn renew được.
+PERSISTENT_REQUIRED = (
+    "SID",
+    "SSID",
+    "APISID",
+    "__Secure-1PSIDCC",
+)
+
+PERSISTENT_OPTIONAL = (
+    "SAPISID",
+    "HSID",
+    "__Secure-1PSIDRTS",
+    "SIDCC",
+    "NID",
+)
+
+#: Cặp cookie "phiên" — bị Google xoá khi hết hạn; xoá tay thì Google mint lại.
+SESSION_PAIR = ("__Secure-1PSID", "__Secure-1PSIDTS")
+
+#: Số giây chờ Google re-mint cookie sau khi điều hướng tới Gemini.
+RENEW_WAIT_SECONDS = 15
+
+#: Cụm từ trong UI Gemini chỉ xuất hiện khi đã đăng nhập.
+_SIGNED_IN_MARKERS = ("thư viện", "library", "đã lên lịch", "gần đây")
+
+#: Cụm từ chỉ xuất hiện khi **CHƯA** đăng nhập (UI khách).
+#:
+#: Không dùng `"gemini"` làm dấu hiệu đã đăng nhập — tên thương hiệu "Gemini"
+#: xuất hiện trên mọi trang kể cả trang khách. Verify 2026-11-19: profile
+#: `mmeo` (đã đăng xuất) vẫn có chuỗi "gemini" trong text trang.
+_SIGNED_OUT_MARKERS = ("đăng nhập", "sign in", "sign in with google")
+
+
+def renew(
+    account: str,
+    *,
+    pool_name: str | None = None,
+    account_email: str | None = None,
+    wait_seconds: int = RENEW_WAIT_SECONDS,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Tự làm mới session Gemini **không cần đăng nhập tay**.
+
+    Cơ chế
+    -------
+    Google giữ 2 nhóm cookie:
+
+    * **họ bền** (`SID`, `SSID`, `APISID`, `__Secure-1PSIDCC`) — tồn tại
+      nhiều tháng, gắn với profile Chrome.
+    * **cặp phiên** (`__Secure-1PSID`, `__Secure-1PSIDTS`) — bị Google xoá
+      khi hết hạn → mọi request trả `UNAUTHENTICATED`.
+
+    Xoá đúng cặp phiên rồi điều hướng tới `gemini.google.com/app`, Google sẽ
+    **tự mint lại** cặp phiên từ họ bền. Không cần mật khẩu, không cần 2FA,
+    không bypass gì cả.
+
+    Verify (2026-11-19, `tests/probe_renew_all.py`): 4/5 account
+    (`kimperiod0126`, `meobo930`, `reigin483`, `yarho3155`) phục hồi được;
+    `mmeo` đã đăng xuất hẳn → `needs_human`.
+
+    Args:
+        force: renew cả khi session đang **sống** (mặc định `False` → chỉ
+            renew khi session hỏng, để không phá session tốt).
+
+    Returns:
+        dict kết quả — có `ok`, `renewed`, `session_ok`, `account_status`.
+    """
+    udd = account_dir(account)
+    result: dict[str, Any] = {
+        "ok": False,
+        "account": account,
+        "renewed": False,
+        "session_ok": None,
+        "account_status": None,
+    }
+
+    if not udd.is_dir():
+        result["error"] = (
+            f"Chưa có Chrome riêng cho account {account!r} tại {udd}. "
+            "Chạy `account add` / `cookie adopt` một lần để tạo profile."
+        )
+        return result
+
+    port = _find_free_port(_account_port_base(account))
+    try:
+        with ChromeSession(udd, port=port) as s:
+            c = s._cdp
+            before = c.get_cookies(domain="google.com")
+
+            result["persistent_present"] = all(
+                before.get(k) for k in PERSISTENT_REQUIRED
+            )
+            result["persistent_missing"] = [
+                k for k in PERSISTENT_REQUIRED if not before.get(k)
+            ]
+            result["persistent_optional"] = [
+                k for k in PERSISTENT_OPTIONAL if before.get(k)
+            ]
+            result["had_session_pair"] = bool(
+                before.get(REQUIRED) and before.get(OPTIONAL)
+            )
+
+            if not result["persistent_present"]:
+                # Cảnh báo, KHÔNG chặn: thiếu `SID`/`APISID` chưa chắc profile
+                # chết hẳn — Google có thể mint lại được từ `SSID` +
+                # `__Secure-1PSIDCC`. Thử đi rồi mới kết luận.
+                result["warning"] = (
+                    "Profile thiếu một số cookie bền ("
+                    f"{', '.join(result['persistent_missing'])}) — khả năng "
+                    "không mint lại được."
+                )
+
+            # Session đang sống → KHÔNG đụng vào nó.
+            #
+            # Xoá cặp phiên là thao tác phá huỷ: nếu Google không mint lại
+            # được, account sẽ chết hẳn. Vì vậy chỉ xoá khi session thực sự
+            # hỏng (hoặc người dùng ép `--force`).
+            healthy = False
+            if result["had_session_pair"] and not force:
+                probe = _probe_session(_auth_cookies(before))
+                result["pre_probe_status"] = probe.get("account_status")
+                if probe.get("ok"):
+                    result["ok"] = True
+                    result["renewed"] = False
+                    result["skipped"] = "session còn sống — không cần renew"
+                    result["session_ok"] = True
+                    result["account_status"] = probe.get("account_status")
+                    result["healthy"] = True
+                    healthy = True
+
+            if not healthy:
+                target = c.open_page("about:blank")
+                sid = c.attach(target)
+
+                # Xoá đúng cặp phiên, giữ nguyên họ bền.
+                deleted = 0
+                for name in SESSION_PAIR:
+                    try:
+                        c.call(
+                            "Network.deleteCookies",
+                            {"name": name, "domain": ".google.com"},
+                            session_id=sid,
+                        )
+                        deleted += 1
+                    except Exception:
+                        continue
+                result["deleted_cookies"] = deleted
+
+                mid = c.get_cookies(domain="google.com")
+                result["deleted_ok"] = not (
+                    mid.get(REQUIRED) or mid.get(OPTIONAL)
+                )
+
+                # Để Google re-mint cặp phiên.
+                c.call("Page.enable", {}, session_id=sid)
+                c.call("Page.navigate", {"url": GEMINI_URL}, session_id=sid)
+                time.sleep(wait_seconds)
+
+                after = c.get_cookies(domain="google.com")
+                url = c.current_url(sid)
+                text = c.page_text(sid, 1200)
+    except Exception as e:
+        result["error"] = f"{type(e).__name__}: {e}"
+        return result
+
+    if result.get("healthy"):
+        # Session vốn đã sống → chỉ cần đồng bộ pool, không đụng cookie.
+        synced = sync(
+            account, pool_name=pool_name, account_email=account_email, port=port
+        )
+        result["sync"] = synced
+        result["pool_file"] = synced.get("pool_file")
+        result["updated_at"] = synced.get("updated_at")
+        return result
+
+    result["pair_restored"] = bool(after.get(REQUIRED)) and bool(
+        after.get(OPTIONAL)
+    )
+    result["renewed"] = result["pair_restored"]
+    result["url"] = url
+    low = text.lower()
+    result["signed_in"] = any(m in low for m in _SIGNED_IN_MARKERS) and not any(
+        m in low for m in _SIGNED_OUT_MARKERS
+    )
+
+    if not result["pair_restored"]:
+        result["error"] = (
+            "Google không mint lại được cặp cookie phiên — có thể profile đã bị "
+            "đăng xuất hẳn. Cần đăng nhập thủ công một lần."
+        )
+        result["needs_human"] = True
+        return result
+
+    # Ghi pool + kiểm tra session thật (gọi API).
+    synced = sync(
+        account, pool_name=pool_name, account_email=account_email, port=port
+    )
+    result["sync"] = synced
+    result["pool_file"] = synced.get("pool_file")
+    result["session_ok"] = synced.get("session_ok")
+    result["account_status"] = synced.get("account_status")
+    result["ok"] = bool(synced.get("ok")) and bool(result["session_ok"])
+    result["updated_at"] = synced.get("updated_at")
+
+    if not result["session_ok"]:
+        result["error"] = (
+            "Cặp cookie đã được mint lại nhưng session vẫn không dùng được "
+            f"(account_status={result['account_status']})."
+        )
+    return result
+
+
+def renew_all(
+    *,
+    accounts: list[str] | None = None,
+    pool_names: dict[str, str] | None = None,
+    wait_seconds: int = RENEW_WAIT_SECONDS,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Renew cho nhiều account (mặc định: mọi account trong registry).
+
+    Args:
+        accounts: danh sách account. `None` → lấy từ registry.
+        pool_names: map `account -> pool` (mặc định lấy pool của account).
+        wait_seconds: thời gian chờ Google re-mint.
+        force: renew cả account đang có session sống.
+
+    Returns:
+        dict tổng kết — `results`, `alive`, `dead`, `needs_human`.
+    """
+    from orchestrator import accounts as account_registry
+
+    if accounts is None:
+        accounts = [a["account"] for a in account_registry.list_accounts()]
+
+    results: list[dict[str, Any]] = []
+    for acc in accounts:
+        info = account_registry.get(acc) or {}
+        pool = (pool_names or {}).get(acc) or info.get("pool") or default_pool_for(acc)
+        try:
+            r = renew(
+                acc, pool_name=pool, wait_seconds=wait_seconds, force=force
+            )
+        except Exception as e:
+            r = {
+                "ok": False,
+                "account": acc,
+                "renewed": False,
+                "error": f"{type(e).__name__}: {e}",
+            }
+        r.setdefault("pool", pool)
+        results.append(r)
+
+    alive = [r for r in results if r.get("session_ok")]
+    dead = [r for r in results if not r.get("session_ok")]
+    needs_human = [r for r in dead if r.get("needs_human")]
+
+    return {
+        "ok": bool(alive) or not results,
+        "total": len(results),
+        "alive": len(alive),
+        "dead": len(dead),
+        "needs_human": len(needs_human),
+        "results": results,
+        "generated_at": time.time(),
+    }
+
+
 def _probe_session(cookies: dict[str, str]) -> dict[str, Any]:
     """Kiểm tra session Gemini còn sống không (gọi API thật).
 
@@ -1242,6 +1521,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_login.add_argument("--account", required=True)
 
+    p_renew = sub.add_parser(
+        "renew",
+        help="tự làm mới session chết (không cần đăng nhập tay)",
+    )
+    p_renew.add_argument("--account", default=None, help="renew 1 account")
+    p_renew.add_argument("--all", action="store_true", help="renew mọi account")
+    p_renew.add_argument("--pool", default=None, help="tên pool trong pools/")
+    p_renew.add_argument("--email", default=None, help="email tài khoản")
+    p_renew.add_argument(
+        "--wait", type=int, default=RENEW_WAIT_SECONDS, help="giây chờ Google mint cookie"
+    )
+    p_renew.add_argument(
+        "--force",
+        action="store_true",
+        help="renew cả khi session đang sống",
+    )
+
     args = ap.parse_args(argv)
 
     try:
@@ -1271,6 +1567,27 @@ def main(argv: list[str] | None = None) -> int:
             out = login(args.account)
             print(json.dumps(out, indent=2, ensure_ascii=False))
             return 0
+        if args.cmd == "renew":
+            if args.all:
+                out = renew_all(wait_seconds=args.wait, force=args.force)
+            elif args.account:
+                out = renew(
+                    args.account,
+                    pool_name=args.pool,
+                    account_email=args.email,
+                    wait_seconds=args.wait,
+                    force=args.force,
+                )
+            else:
+                print(
+                    "LỖI: renew cần --account <tên> hoặc --all",
+                    file=sys.stderr,
+                )
+                return 1
+            print(json.dumps(out, indent=2, ensure_ascii=False))
+            if args.all:
+                return 0 if out.get("alive") == out.get("total") else 1
+            return 0 if out.get("ok") else 1
     except Exception as e:
         print(f"LỖI: {type(e).__name__}: {e}", file=sys.stderr)
         return 1

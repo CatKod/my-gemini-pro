@@ -387,6 +387,13 @@ def cmd_cookie(args: argparse.Namespace) -> int:
             )
         elif args.cookie_cmd == "login":
             out = cookie_sync.login(args.account)
+        elif args.cookie_cmd == "renew":
+            out = cookie_sync.renew(
+                args.account,
+                pool_name=args.pool,
+                account_email=args.email,
+                force=getattr(args, "force", False),
+            )
         elif args.cookie_cmd == "archive":
             # Liệt kê các bản JSON cookie gốc đã lưu.
             out = {
@@ -403,6 +410,57 @@ def cmd_cookie(args: argparse.Namespace) -> int:
     if args.cookie_cmd in ("status", "archive"):
         return 0
     return 0 if out.get("ok", True) else 1
+
+
+def cmd_renew(args: argparse.Namespace) -> int:
+    """Tự làm mới session Gemini chết — không cần đăng nhập thủ công (P1.1).
+
+    Cơ chế: xoá cặp cookie phiên (`__Secure-1PSID` / `__Secure-1PSIDTS`) trong
+    profile Chrome riêng → điều hướng tới `gemini.google.com/app` → Google tự
+    mint lại cặp cookie từ họ cookie bền (`SID` / `SSID` / `APISID`).
+
+    Verify 2026-11-19: cả 4 account phục hồi được, không hỏi mật khẩu/2FA.
+    """
+    from orchestrator import cookie_sync
+    from orchestrator import harvest
+
+    try:
+        if args.renew_all:
+            out = cookie_sync.renew_all(
+                wait_seconds=args.wait, force=args.force
+            )
+            # Đồng bộ sang pool file của MCP server C#.
+            out["mcp_sync"] = harvest.sync_to_mcp()
+            _print(out)
+            return 0 if out.get("alive") == out.get("total") else 1
+
+        if not args.account:
+            print(
+                "LỖI: renew cần --account <tên> hoặc --all",
+                file=sys.stderr,
+            )
+            return 1
+
+        out = cookie_sync.renew(
+            args.account,
+            pool_name=args.pool,
+            account_email=args.email,
+            wait_seconds=args.wait,
+            force=args.force,
+        )
+        _print(out)
+        return 0 if out.get("ok") else 1
+    except Exception as e:
+        _print({"ok": False, "error": f"{type(e).__name__}: {e}"})
+        return 1
+
+
+def cmd_renew_status(args: argparse.Namespace) -> int:
+    """Trạng thái renew của 1 account (không mở Chrome)."""
+    from orchestrator import cookie_sync
+
+    _print(cookie_sync.status(args.account, pool_name=args.pool))
+    return 0
 
 
 def _account_status(account: str) -> dict[str, Any]:
@@ -612,11 +670,19 @@ def build_parser() -> argparse.ArgumentParser:
         "cookie",
         help="Đồng bộ cookie Gemini tự động (không cần Cookie-Editor)",
     )
-    p.add_argument("cookie_cmd", choices=["sync", "adopt", "status", "login", "archive"])
+    p.add_argument(
+        "cookie_cmd",
+        choices=["sync", "adopt", "status", "login", "archive", "renew"],
+    )
     p.add_argument("--account", default="mmeo", help="tên account (thư mục Chrome riêng)")
     p.add_argument("--pool", default=None, help="tên pool trong pools/")
     p.add_argument("--email", default=None, help="email tài khoản")
     p.add_argument("--export", default=None, help="file JSON export Cookie-Editor (cho adopt)")
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="(cookie renew) renew cả khi session đang sống",
+    )
     p.set_defaults(func=cmd_cookie)
 
     p = sub.add_parser(
@@ -660,6 +726,30 @@ def build_parser() -> argparse.ArgumentParser:
         help="ghi thay đổi vào accounts.json (mặc định chỉ báo cáo)",
     )
     p.set_defaults(func=cmd_mcp_sync)
+
+    p = sub.add_parser(
+        "renew",
+        help=(
+            "Tự làm mới session Gemini chết — KHÔNG cần đăng nhập thủ công "
+            "(P1.1). Xoá cặp cookie phiên, Google tự mint lại."
+        ),
+    )
+    p.add_argument("--account", default=None, help="renew 1 account")
+    p.add_argument("--all", dest="renew_all", action="store_true", help="renew mọi account")
+    p.add_argument("--pool", default=None, help="tên pool trong pools/")
+    p.add_argument("--email", default=None, help="email tài khoản")
+    p.add_argument(
+        "--wait",
+        type=int,
+        default=15,
+        help="giây chờ Google mint lại cookie (mặc định 15)",
+    )
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="renew cả khi session đang sống (mặc định: chỉ renew session hỏng)",
+    )
+    p.set_defaults(func=cmd_renew)
 
     # Lệnh nội bộ: dùng để spawn runner khi chạy từ `.exe` đã đóng gói.
     # Khi frozen, `sys.executable` chính là file .exe — không thể dùng

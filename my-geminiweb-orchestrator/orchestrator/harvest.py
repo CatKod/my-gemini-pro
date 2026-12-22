@@ -268,7 +268,7 @@ def harvest_account(
     return result
 
 
-def _sync_to_mcp() -> dict[str, Any]:
+def sync_to_mcp() -> dict[str, Any]:
     """Đồng bộ cookie sang pool file của MCP server C#.
 
     MCP server đọc cookie từ `%LOCALAPPDATA%\\MyGeminiWebMcp\\accounts.json`, tách
@@ -284,14 +284,41 @@ def _sync_to_mcp() -> dict[str, Any]:
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
 
+#: Alias giữ tương thích với code cũ gọi `_sync_to_mcp()`.
+_sync_to_mcp = sync_to_mcp
+
+
 def _heal(account: str, pool: str) -> dict[str, Any]:
     """Cố gắng làm sống lại session của account.
 
-    - Loại 2 (có mật khẩu) → `auto_login.auto_login()`.
-    - Loại 1 → `cookie_sync.login()` mở Chrome cho user đăng nhập tay.
+    Thứ tự ưu tiên (2026-11-19, P1.2):
+
+    1. **Renew** (`cookie_sync.renew()`) — xoá cặp cookie phiên, Google tự mint
+       lại từ họ cookie bền. **Không cần mật khẩu, không cần 2FA.** Áp dụng
+       cho mọi account, kể cả loại 1.
+    2. **Tài khoản loại 2** (có mật khẩu trong `credentials.json`, mã hoá DPAPI)
+       → `auto_login.auto_login()` điền form đăng nhập tự động.
+    3. **Tài khoản loại 1** (OAuth / 2FA) → không tự động hoá được (không bypass
+       2FA) → báo `needs_human`, mở Chrome riêng cho user đăng nhập tay.
     """
     from orchestrator import auto_login
 
+    # Bước 1 — renew (không cần credential).
+    try:
+        renewed = cookie_sync.renew(account, pool_name=pool)
+    except Exception as e:
+        renewed = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+    if renewed.get("ok") and renewed.get("session_ok"):
+        return {
+            "ok": True,
+            "state": "renewed",
+            "reason": "đã tự làm mới session bằng cách mint lại cookie phiên",
+            "session_ok": True,
+            "account_status": renewed.get("account_status"),
+        }
+
+    # Không renew được → thử đăng nhập lại bằng mật khẩu (nếu có).
     info = account_registry.get(account) or {}
     has_pw = bool(account_registry.get_password(account))
 
@@ -303,6 +330,7 @@ def _heal(account: str, pool: str) -> dict[str, Any]:
                 "ok": False,
                 "state": "failed",
                 "reason": f"{type(e).__name__}: {e}",
+                "renew_error": renewed.get("error"),
             }
         if out.get("ok"):
             return {
@@ -317,6 +345,7 @@ def _heal(account: str, pool: str) -> dict[str, Any]:
             "state": out.get("state") or "unknown",
             "reason": out.get("reason") or "đăng nhập lại thất bại",
             "hint": out.get("hint"),
+            "renew_error": renewed.get("error"),
         }
 
     # Loại 1: mở Chrome riêng cho user đăng nhập tay.
@@ -327,15 +356,18 @@ def _heal(account: str, pool: str) -> dict[str, Any]:
             "ok": False,
             "state": "failed",
             "reason": f"{type(e).__name__}: {e}",
+            "renew_error": renewed.get("error"),
         }
     return {
         "ok": False,
         "state": "needs_human",
         "reason": (
-            "Tài khoản loại 1 (có 2FA/OAuth) — đã mở Chrome riêng để bạn "
-            "đăng nhập lại. Đăng nhập xong bấm 'Đồng bộ cookie'."
+            "Không tự làm mới được session (thiếu cookie bền trong profile) — "
+            "đã mở Chrome riêng để bạn đăng nhập lại. Đăng nhập xong bấm "
+            "'Đồng bộ cookie'."
         ),
         "hint": f"Chrome riêng: {cookie_sync.account_dir(account)}",
+        "renew_error": renewed.get("error"),
     }
 
 

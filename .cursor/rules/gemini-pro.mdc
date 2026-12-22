@@ -1,10 +1,22 @@
 ---
-description: "Rules for the my-gemini-pro repo — drive Gemini Deep Research via paid cookies. When user says continue, read my-geminiweb-orchestrator/docs/HANDOFF.md first."
+description: "Rules for the my-gemini-pro repo — Gemini Web MCP is DISABLED (expired cookies). All Gemini delegation goes through Antigravity. When user says continue, read my-geminiweb-orchestrator/docs/HANDOFF.md first."
 globs: ["**/*.py", "**/*.cs", "**/*.md", "**/*.mdc"]
 alwaysApply: true
 ---
 
 # Rules for new sessions in my-gemini-pro
+
+> **Status 2026-11-20: the Gemini Web lane is DOWN.** All 4 paid AI Pro accounts
+> fail `gemini_check` with `needsReharvest: true` — the cookies are expired and
+> cannot be re-harvested right now.
+>
+> **Do not delegate any Gemini work to `gemini-web`.** The `tier-guard` hook
+> blocks `gemini_chat` / `gemini_check` / `gemini_refresh` / `gemini_bridge` /
+> `gemini_accounts` at every tier. Use Antigravity (`gemini-antigravity`:
+> `gemini_task` / `gemini_plan` / `gemini_quota`) for all Gemini delegation.
+>
+> This repo is still the home of the Web MCP code — work on the repo itself is
+> fine. What is disabled is *using that lane for delegation*.
 
 **Project goal:** drive Gemini Deep Research on `gemini.google.com` with cookies from
 paid Google AI Pro accounts (via `gemini_webapi` / C# port), never via the AI Studio
